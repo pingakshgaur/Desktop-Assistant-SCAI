@@ -1,62 +1,46 @@
-# <ins>Desktop Assistant SCAI - Requirements</ins>
+# Desktop Assistant SCAI — Requirements
 
-## 📚 Libraries & Versions :-
+## System Requirements
 
-#### Python 3.6+ required
+- **Operating System**: Windows (required for SAPI5 speech synthesis, `winsound`, `os.startfile`, and Windows shortcut automation)
+- **Python**: Python 3.8 or higher
+- **Hardware**: Working microphone for voice input and speakers or headphones for audio output
+- **Network**: Active internet connection for Google Speech Recognition, Wikipedia lookups, and web actions
 
-#### Core Speech and Audio Libraries :
-`pyttsx3 (2.90)` - Text-to-speech conversion engine
+## Third-Party Dependencies
 
-`SpeechRecognition (3.10.0)` - Voice recognition and command processing
+| Package | Version | Purpose |
+| --- | --- | --- |
+| `pyttsx3` | `2.90` | Offline text-to-speech synthesis via Windows SAPI5 |
+| `SpeechRecognition` | `3.10.0` | Microphone capture and speech-to-text recognition |
+| `PyAudio` | `0.2.14` | Audio stream interface required by `SpeechRecognition` |
+| `PyAutoGUI` | `0.9.54` | Mouse and keyboard GUI automation |
+| `wikipedia` | `1.4.0` | Wikipedia article summary retrieval |
 
-`PyAudio (0.2.14)` - Real-time audio recording and playback
+### Installation
 
-#### GUI Automation and System Control :
-`PyAutoGUI (0.9.54)` - Mouse and keyboard automation
+Install all required packages with `pip`:
 
-#### Web and API Integration :
-`wikipedia (1.4.0)` - Wikipedia API for information retrieval
-
-#### Built-in Python Modules :
-`os` - Built-in module for operating system interface
-
-`datetime` - Built-in module for date and time manipulation
-
-`webbrowser` - Built-in module for web browser control
-
-`winsound` - Built-in Windows module for sound effects (Windows only)
-
-## 🔧 Installation Commands :-
-
-#### Install Required Packages:
 ```bash
-pip install pyttsx3
-pip install SpeechRecognition
-pip install PyAutoGUI
-pip install wikipedia
-pip install pyaudio
+pip install pyttsx3==2.90 SpeechRecognition==3.10.0 PyAudio==0.2.14 PyAutoGUI==0.9.54 wikipedia==1.4.0
 ```
 
-## ⚠️ Important Notes :-
+Or install the latest compatible versions:
 
-#### System Requirements :
-- **Windows OS** recommended for full functionality
-- **Microphone** required for voice input
-- **Internet connection** needed for web-based features
-- **Speaker/Headphones** for audio output
-
-#### Built-in Modules Information :
-The following modules come pre-installed with Python and **do not require separate installation**:
-- `os` - Operating system interface
-- `datetime` - Date and time handling
-- `webbrowser` - Web browser control
-- `winsound` - Windows sound system (Windows only)
-
-#### Optional Enhancements :
 ```bash
-pip install requests
-pip install pywin32
+pip install pyttsx3 SpeechRecognition PyAudio PyAutoGUI wikipedia
 ```
 
+> **Note**: On Windows, `pyttsx3` relies on `pywin32` for SAPI5 support. If `pywin32` is not installed automatically, run `pip install pywin32`.
 
+## Python Standard Library Modules
 
+The following modules are included with Python and do not require separate installation:
+
+- `datetime` — Current time retrieval and formatting
+- `os` — Launching local applications and checking file paths
+- `pathlib` — Resolving sound effect file paths
+- `re` — Voice command matching and query cleaning
+- `urllib.parse` — URL encoding for search and map queries
+- `webbrowser` — Opening URLs in the default browser
+- `winsound` — Asynchronous WAV playback on Windows

@@ -1,677 +1,1065 @@
-import pyautogui  # pip install PyAutoGUI (To control the mouse and keyboard)
-from winsound import PlaySound, SND_ASYNC # Built-in Module (To play sound effects)
-import pyttsx3  # pip install pyttsx3 (Becomes the voice of the Assistant)
-import os # Built-in Module (To open Apps and Files)
-import webbrowser # pip install webbrowser (To open websites and Apps)
-import wikipedia  # pip install wikipedia
-import datetime # Built-in Module (To get the exact time)
-import speech_recognition as sr # pip install SpeechRecognition (To take voice commands)
+"""Desktop Assistant SCAI.
 
-# =========================================================
-"""SETTING UP THE VOICE MODULE"""
+A Windows voice-controlled desktop assistant that uses speech recognition,
+text-to-speech, and GUI automation to perform web searches, launch
+applications, send emails, manage media playback, and run routine system tasks.
+"""
 
-# Intializing Engine
-engine = pyttsx3.init('sapi5')
+from __future__ import annotations
 
-# Voices
-voices = engine.getProperty('voices')
-bot_voice = 1 # (0 for DAVID, 1 for ZIRA)
-engine.setProperty('voice', voices[bot_voice].id)
+import datetime
+import os
+import re
+import webbrowser
+from pathlib import Path
+from urllib.parse import quote_plus
+from winsound import SND_ASYNC, PlaySound
 
-# Rate
-rate = engine.getProperty('rate')
-engine.setProperty('rate', 130) # (1 to 200)
+import pyautogui
+import pyttsx3
+import speech_recognition as sr
+import wikipedia
 
-# Volume
-volume = engine.getProperty('volume')
-engine.setProperty('volume', 100) # (1 to 100)
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
 
-# =========================================================
-"""SOUND EFFECTS - SFX"""
+# Speech synthesis settings (Windows SAPI5 voices: 0 = David, 1 = Zira)
+VOICE_INDEX = 1
+SPEECH_RATE = 130  # Words per minute (recommended range: 100-200)
+SPEECH_VOLUME = 1.0  # Volume level (range: 0.0-1.0)
+RECOGNITION_LANGUAGE = "en-in"
 
-system_ready_sfx = 'SFX\\system-ready.wav'
-listening_sfx = 'SFX\\listening.wav'
-recognize_sfx = 'SFX\\recognizing.wav'
-say_again_sfx = 'SFX\\say_again.wav'
-wish_me_sfx = 'SFX\\wishme.wav
-exit_sfx = 'SFX\\exit.wav'
+# Sound effect file paths
+SFX_DIR = Path(__file__).resolve().parent / "SFX"
+SFX_FILES: dict[str, Path] = {
+    "system_ready": SFX_DIR / "system_ready.wav",
+    "listening": SFX_DIR / "listening.wav",
+    "recognizing": SFX_DIR / "recognizing.wav",
+    "say_again": SFX_DIR / "say_again.wav",
+    "wish_me": SFX_DIR / "wishme.wav",
+    "exit": SFX_DIR / "exit.wav",
+}
 
-# =========================================================
-"""FUNCTIONS FOR LONG TASKS"""
+# Local application and directory paths (update these to match your system)
+APP_PATHS: dict[str, str] = {
+    "browser": r"C:\Path\To\Browser\browser.exe",
+    "discord": r"C:\Path\To\Discord\Discord.exe",
+    "brave": r"C:\Path\To\Brave\brave.exe",
+    "chrome": r"C:\Path\To\Chrome\chrome.exe",
+    "spotify": r"C:\Path\To\Spotify\Spotify.exe",
+    "movies_folder": r"C:\Path\To\Movies",
+}
+
+# Taskbar pinned shortcut positions (Win + <key>)
+VSCODE_TASKBAR_KEY = "9"
+WHATSAPP_TASKBAR_KEY = "2"
+
+# Email automation settings (update coordinates for your screen resolution)
+GMAIL_COMPOSE_COORDS = (185, 261)  # Calibrated for 1920x1080
+USER_EMAIL = "me@gmail.com"
+EMAIL_CONTACTS: dict[str, str] = {
+    "dad": "dad@example.com",
+    "mom": "mom@example.com",
+    "myself": USER_EMAIL,
+}
+
+# Number of sentences to read from Wikipedia summaries
+WIKIPEDIA_SENTENCES = 3
+
+# YouTube channel shortcuts: display name -> (trigger phrases, URL)
+YOUTUBE_CHANNELS: dict[str, tuple[tuple[str, ...], str]] = {
+    "MrBeast": (
+        ("mister beast", "mr beast"),
+        "https://www.youtube.com/user/MrBeast6000",
+    ),
+    "CarryMinati": (
+        ("carryminati", "minati"),
+        "https://www.youtube.com/c/CarryMinati",
+    ),
+    "Ashish Chanchlani": (
+        ("ashish chanchlani", "chanchlani"),
+        "https://www.youtube.com/c/AshishChanchlaniVines",
+    ),
+}
+
+# Spotify playlist shortcuts: trigger phrase -> (display name, URL)
+SPOTIFY_PLAYLISTS: dict[str, tuple[str, str]] = {
+    "playlist 1": (
+        "Playlist 1",
+        "https://open.spotify.com/playlist/LINK-TO-PLAYLIST-1",
+    ),
+    "playlist 2": (
+        "Playlist 2",
+        "https://open.spotify.com/playlist/LINK-TO-PLAYLIST-2",
+    ),
+    "playlist 3": (
+        "Playlist 3",
+        "https://open.spotify.com/playlist/LINK-TO-PLAYLIST-3",
+    ),
+}
+
+# ---------------------------------------------------------------------------
+# Voice Command Trigger Phrases
+# ---------------------------------------------------------------------------
+
+HOW_ARE_YOU_PHRASES = (
+    "hey how are you",
+    "how are you",
+    "hello",
+    "hi",
+    "how's it going",
+    "how is it going",
+    "what's up",
+    "whats up",
+    "how do you do",
+    "how have you been",
+    "how are you doing",
+    "how are you feeling",
+    "how are you today",
+    "how are you doing today",
+)
+
+YOUR_DAY_PHRASES = (
+    "how is your day",
+    "how is your day going",
+    "how is your day been",
+    "how has your day been",
+    "how has your day gone",
+    "how has your day been going",
+    "how is your day so far",
+    "how has your day been so far",
+)
+
+CAPABILITIES_PHRASES = (
+    "what can you do",
+    "what are your capabilities",
+    "what are your functions",
+    "what are your features",
+    "what stuff can you do",
+    "what stuff can you help me with",
+    "what stuff can you assist me with",
+    "what stuff can you do for me",
+    "what all can you do",
+    "what all can you help me with",
+    "what all can you assist me with",
+    "what all can you do for me",
+    "help me",
+    "i need help",
+)
+
+THANK_YOU_PHRASES = (
+    "thank you",
+    "thanks",
+    "thankyou",
+    "thanks a lot",
+    "thank you so much",
+    "thanks a lot for your help",
+    "thank you so much for your help",
+    "thanks a lot for helping me",
+    "thank you so much for helping me",
+    "thank you very much",
+    "thanks very much",
+)
+
+SEND_EMAIL_PHRASES = (
+    "send email",
+    "send me an email",
+    "email to",
+    "email me",
+    "can you send an email",
+    "could you send an email",
+    "can you send me an email",
+    "could you send me an email",
+    "send an email to someone",
+)
+
+MOVIE_PHRASES = (
+    "watch movie",
+    "movie",
+    "watch a movie",
+    "i want to watch a movie",
+    "i want to watch movie",
+    "can we watch a movie",
+    "could we watch a movie",
+    "can we watch movie",
+    "could we watch movie",
+    "let's watch a movie",
+    "let's watch movie",
+)
+
+WEATHER_PHRASES = (
+    "weather",
+    "weather report",
+    "weather reports",
+    "tell me the weather",
+    "tell me the weather report",
+    "tell me the weather reports",
+    "what is the weather",
+    "what is the weather report",
+    "what is the weather reports",
+    "how is the weather",
+    "how is the weather report",
+    "how is the weather reports",
+)
+
+TIME_PHRASES = (
+    "the time",
+    "tell me the time",
+    "what is the time",
+    "what's the time",
+    "can you tell me the time",
+    "could you tell me the time",
+    "do you know the time",
+    "do you have the time",
+    "could you please tell me the time",
+    "can you please tell me the time",
+)
+
+CALCULATOR_PHRASES = (
+    "open calculator",
+    "calculator",
+    "start calculator",
+    "launch calculator",
+    "can you open calculator",
+    "could you open calculator",
+    "can you start calculator",
+    "could you start calculator",
+    "can you launch calculator",
+    "could you launch calculator",
+)
+
+SEARCH_PHRASES = (
+    "search online",
+    "search for",
+    "search something",
+    "google",
+    "look up",
+    "look for",
+    "look something",
+    "can you search",
+    "could you please search",
+    "can you google",
+    "could you google",
+    "please search for",
+)
+
+LOCATION_PHRASES = (
+    "where is",
+    "location of",
+    "locate",
+    "find location of",
+    "find the location of",
+    "find where is",
+    "find where's",
+    "where's",
+    "can you locate",
+    "could you please locate",
+    "can you find location of",
+    "could you find location of",
+    "can you find the location of",
+    "could you find the location of",
+)
+
+WIKIPEDIA_PHRASES = (
+    "wikipedia",
+    "tell me about",
+    "who is",
+    "information on",
+    "info on",
+    "details on",
+    "what is",
+    "could you tell me about",
+    "can you tell me about",
+    "could you please tell me about",
+    "can you please tell me about",
+)
+
+CHANGE_VOICE_PHRASES = (
+    "change your voice",
+    "change voice",
+    "switch voice",
+    "change to another voice",
+    "switch to another voice",
+    "change your tone",
+    "change tone",
+    "switch tone",
+    "change to another tone",
+    "switch to another tone",
+)
+
+VSCODE_PHRASES = (
+    "open vs code",
+    "open visual studio code",
+    "start vs code",
+    "start visual studio code",
+    "launch vs code",
+    "launch visual studio code",
+    "can you open vs code",
+    "could you open vs code",
+    "can you open visual studio code",
+    "could you open visual studio code",
+    "can you start vs code",
+    "could you start vs code",
+    "can you start visual studio code",
+    "could you start visual studio code",
+    "can you launch vs code",
+    "could you launch vs code",
+    "can you launch visual studio code",
+    "could you launch visual studio code",
+    "run vs code",
+    "run visual studio code",
+)
+
+TEMP_FILES_PHRASES = (
+    "delete temporary files",
+    "delete temp files",
+    "clear temporary files",
+    "clear temp files",
+    "remove temporary files",
+    "remove temp files",
+    "delete all temporary files",
+    "delete all temp files",
+    "clear all temporary files",
+    "clear all temp files",
+    "remove all temporary files",
+    "remove all temp files",
+)
+
+RECYCLE_BIN_PHRASES = (
+    "empty recycle bin",
+    "clear recycle bin",
+    "delete recycle bin",
+    "empty the recycle bin",
+    "clear the recycle bin",
+    "delete the recycle bin",
+    "empty my recycle bin",
+    "clear my recycle bin",
+    "delete my recycle bin",
+)
+
+SLEEP_PHRASES = (
+    "sleep",
+    "go away",
+    "don't disturb",
+    "rest",
+    "nap",
+    "wait",
+    "wait for sometime",
+    "wait for some time",
+    "wait for a while",
+    "keep quiet",
+    "be quiet",
+    "hold on",
+    "just wait",
+)
+
+EXIT_PHRASES = (
+    "exit",
+    "quit",
+    "terminate",
+    "leave",
+    "end",
+    "stop",
+    "break",
+    "close",
+    "discontinue",
+    "shutdown",
+    "shut down",
+    "abort",
+    "hang up",
+    "log off",
+    "logoff",
+    "sign out",
+    "signout",
+    "goodbye",
+    "bye",
+    "see you later",
+    "see ya later",
+    "see you",
+    "see ya",
+)
+
+# Filler phrases stripped before issuing web, location, or Wikipedia queries
+GOOGLE_FILLER_PHRASES = (
+    "could you please",
+    "please look for",
+    "search for",
+    "search that",
+    "search on",
+    "on google",
+    "location of",
+    "look for",
+    "could you",
+    "would you",
+    "can you",
+    "will you",
+    "google",
+    "for",
+)
+
+YOUTUBE_FILLER_PHRASES = (
+    "could you please",
+    "please look for",
+    "search for",
+    "search that",
+    "search on",
+    "on youtube",
+    "look for",
+    "could you",
+    "would you",
+    "can you",
+    "will you",
+    "youtube",
+    "for",
+)
+
+LOCATION_FILLER_PHRASES = (
+    "could you find the location of",
+    "can you find the location of",
+    "could you find location of",
+    "can you find location of",
+    "could you please locate",
+    "find the location of",
+    "find location of",
+    "can you locate",
+    "find where is",
+    "find where's",
+    "location of",
+    "where is",
+    "where's",
+    "locate",
+)
+
+WIKIPEDIA_FILLER_PHRASES = (
+    "could you please tell me about",
+    "can you please tell me about",
+    "could you tell me about",
+    "can you tell me about",
+    "could you look please",
+    "search wikipedia",
+    "could you please",
+    "please look for",
+    "wikipedia about",
+    "information on",
+    "tell me about",
+    "search that",
+    "search for",
+    "details on",
+    "search on",
+    "wikipedia",
+    "look for",
+    "where is",
+    "what is",
+    "info on",
+    "who is",
+)
+
+# ---------------------------------------------------------------------------
+# Voice Engine Initialization
+# ---------------------------------------------------------------------------
+
+engine = pyttsx3.init("sapi5")
+voices = engine.getProperty("voices")
+current_voice_index = VOICE_INDEX
+
+if voices and 0 <= current_voice_index < len(voices):
+    engine.setProperty("voice", voices[current_voice_index].id)
+engine.setProperty("rate", SPEECH_RATE)
+engine.setProperty("volume", SPEECH_VOLUME)
+
+# ---------------------------------------------------------------------------
+# Core Utility Functions
+# ---------------------------------------------------------------------------
 
 
-def speak(audio_str):  # Function to make the computer speak using pyttsx3
-    engine.say(audio_str)
+def play_sfx(name: str) -> None:
+    """Play a configured sound effect asynchronously if the file exists."""
+    sfx_path = SFX_FILES.get(name)
+    if sfx_path and sfx_path.is_file():
+        PlaySound(str(sfx_path), SND_ASYNC)
+
+
+def speak(text: str) -> None:
+    """Convert text to speech and play it synchronously."""
+    engine.say(text)
     engine.runAndWait()
 
 
-def wishMe():  # Function to wish the user by seeing the exact time
-    hour = int(datetime.datetime.now().hour)
-    if (hour >= 0) and (hour < 12):
-        print("\nGood Morning")
-        print("I am SCAI, your personal assistant waiting for your command!")
-        speak("Good Morning, I am SKY, your personal assistant waiting for your command!") # Cannot pronounce SCAI properly, so prints SCAI and says SKY
+def respond(message: str, spoken_text: str | None = None) -> None:
+    """Print a response to the console and speak it aloud."""
+    print(message)
+    speak(spoken_text if spoken_text is not None else message)
 
-    elif (hour >= 12) and (hour <= 16):
-        print("\nGood Afternoon")
-        print("I am SCAI, your personal assistant waiting for your command!")
-        speak("Good Afternoon, I am SKY, your personal assistant waiting for your command!")
 
+def matches_any(query: str, phrases: tuple[str, ...]) -> bool:
+    """Return True if any trigger phrase matches on word boundaries in query."""
+    return any(re.search(rf"\b{re.escape(phrase)}\b", query) for phrase in phrases)
+
+
+def clean_query(query: str, filler_phrases: tuple[str, ...]) -> str:
+    """Remove filler phrases from a voice query and normalize whitespace."""
+    cleaned = query
+    for phrase in sorted(filler_phrases, key=len, reverse=True):
+        cleaned = re.sub(rf"\b{re.escape(phrase)}\b", " ", cleaned)
+    return " ".join(cleaned.split())
+
+
+def launch_path(path_key: str, display_name: str) -> None:
+    """Open a configured local executable or folder if it exists."""
+    target_path = APP_PATHS.get(path_key, "")
+    if not target_path or not os.path.exists(target_path):
+        respond(
+            f"Unable to open {display_name}. Please configure its path in APP_PATHS."
+        )
+        return
+    os.startfile(target_path)
+    respond(f"Opening {display_name}...")
+
+
+# ---------------------------------------------------------------------------
+# Assistant Capabilities
+# ---------------------------------------------------------------------------
+
+
+def wish_user() -> None:
+    """Greet the user based on the current time of day."""
+    hour = datetime.datetime.now().hour
+    if hour < 12:
+        greeting = "Good morning"
+    elif hour <= 16:
+        greeting = "Good afternoon"
     else:
-        print("\nGood Evening")
-        print("I am SCAI, your personal assistant waiting for your command!")
-        speak("Good Evening, I am SKY, your personal assistant waiting for your command!")
+        greeting = "Good evening"
+
+    # Windows TTS pronounces "SCAI" more clearly when spoken as "SKY".
+    print(f"\n{greeting}.")
+    print("I am SCAI, your personal assistant. How may I assist you?")
+    speak(f"{greeting}. I am SKY, your personal assistant. How may I assist you?")
 
 
-def takeCommand():  # Takes voice command from user
-    r = sr.Recognizer()
+def take_command() -> str:
+    """Capture microphone audio and return the recognized speech as text."""
+    recognizer = sr.Recognizer()
 
     with sr.Microphone() as source:
         print("\nListening...")
         speak("Listening")
-        PlaySound(listening_sfx, SND_ASYNC)
-		
-        r.pause_threshold = 0.8 # seconds of non-speaking audio before a phrase is considered complete
-        r.energy_threshold = 290 # minimum audio energy to consider for recording
-        r.phrase_threshold = 0.3 # seconds of non-speaking audio before a phrase is considered complete
-		r.adjust_for_ambient_noise(source) # Adjusts the recogniser sensitivity to ambient noise
-        audio = r.listen(source)
+        play_sfx("listening")
+
+        recognizer.pause_threshold = 0.8
+        recognizer.energy_threshold = 290
+        recognizer.phrase_threshold = 0.3
+        recognizer.adjust_for_ambient_noise(source)
+        audio = recognizer.listen(source)
+
     try:
-        print("***Recognizing***\n")
+        print("Recognizing...\n")
         speak("Recognizing")
-        PlaySound(recognize_sfx, SND_ASYNC)
-        query = r.recognize_google(audio, language='en-in')
-        print(f"USER : {query}\n")
-    except Exception as e:
-        # print(e)
-        print("Say that again please...")
-        speak("Say that again please")
-        PlaySound(say_again_sfx, SND_ASYNC)
-        return "None"
-    return query
+        play_sfx("recognizing")
+        query = recognizer.recognize_google(audio, language=RECOGNITION_LANGUAGE)
+        print(f"User: {query}\n")
+        return query
+    except sr.UnknownValueError:
+        print("I did not catch that. Please say it again.")
+        speak("I did not catch that. Please say it again.")
+        play_sfx("say_again")
+        return ""
+    except sr.RequestError:
+        respond(
+            "Speech recognition service is unavailable. Check your internet connection."
+        )
+        play_sfx("say_again")
+        return ""
 
 
-def Email(to, content, subject):  # Function to send an Email
-	# You will have to change these coordinates according to your screen resolution and the COMPOSE button's position in Gmail
-	x_coo, y_coo = 185, 261	# Coordinates taken as per the ratio - 1920x1080
-    os.startfile("PATH\\TO\\THE\\BROWSER\\*.exe")
+def send_email(recipient: str, content: str, subject: str) -> None:
+    """Automate composing and sending an email via Gmail in the browser.
+
+    Requires an active Gmail session in the default browser and accurate
+    `GMAIL_COMPOSE_COORDS` for the current display resolution.
+    """
+    browser_path = APP_PATHS.get("browser", "")
+    if browser_path and os.path.exists(browser_path):
+        os.startfile(browser_path)
+        pyautogui.sleep(3)
+
+    webbrowser.open("https://mail.google.com")
+    pyautogui.sleep(6)
+
+    x_coord, y_coord = GMAIL_COMPOSE_COORDS
+    pyautogui.moveTo(x_coord, y_coord, duration=0.5)
+    pyautogui.click()
+    pyautogui.sleep(1.5)
+
+    pyautogui.write(recipient, interval=0.1)
+    pyautogui.press("enter")
+    pyautogui.write(USER_EMAIL, interval=0.1)
+    pyautogui.press("enter")
+
+    pyautogui.press("tab")
+    pyautogui.write(subject, interval=0.1)
+
+    pyautogui.press("tab")
+    pyautogui.write(content, interval=0.1)
+    pyautogui.press("enter")
+    pyautogui.press("enter")
+    pyautogui.write("Regards,\nSCAI-D.", interval=0.1)
+    pyautogui.press("enter")
+
+    pyautogui.write(
+        "\nPS: This email was composed by Desktop Assistant SCAI.\n"
+        "Please disregard any minor transcription errors.\n"
+        "Thank you.",
+        interval=0.1,
+    )
+    pyautogui.hotkey("ctrl", "shift", "up")
+    pyautogui.hotkey("ctrl", "shift", "up")
+    pyautogui.hotkey("shift", "home")
+    pyautogui.hotkey("ctrl", "i")
+    pyautogui.hotkey("right")
+    pyautogui.hotkey("enter")
+    pyautogui.hotkey("ctrl", "i")
+    pyautogui.hotkey("ctrl", "enter")
+
     pyautogui.sleep(3)
-	webbrowser.open("https://mail.google.com")
-	pyautogui.sleep(6)
-
-	"""
-	The steps after these are used only for the accounts that have already been logged in in the browser
-    So kindly log in with your email ID first and then try executing Email()
- 	"""
-	pyautogui.moveTo(x_coo, y_coo, duration=0.5)
-	pyautogui.click()
-	pyautogui.sleep(1.5)
-	
-	pyautogui.write(to, 0.1)
-	pyautogui.press('enter')
-	pyautogui.write("me@gmail.com", 0.1)
-	pyautogui.press('enter')
-	
-	pyautogui.press('tab')
-	pyautogui.write(subject, 0.1)
-	
-	pyautogui.press('tab')
-	pyautogui.write(content, 0.1)
-	pyautogui.press('enter')
-	pyautogui.press('enter')
-	pyautogui.write("Regards,\nSCAI-D.", 0.1)
-	pyautogui.press('enter')
-
-	pyautogui.write("\nPS: This mail was written by a Desktop Assistant - SCAI.\nKindly ignore if there are any errors in spelling or grammar\nThanks :)", 0.1)
-	pyautogui.hotkey('ctrl', 'shift', 'up')
-	pyautogui.hotkey('ctrl', 'shift', 'up')
-	pyautogui.hotkey('shift', 'home')
-	pyautogui.hotkey('ctrl', 'i')
-	pyautogui.hotkey('right')
-	pyautogui.hotkey('enter')
-	pyautogui.hotkey('ctrl', 'i')
-	pyautogui.hotkey('ctrl', 'enter')
-
-	pytauogui.sleep(3)
-	pyautogui.hotkey('ctrl', 'w')
-    
-	print("Mail Sent Successfuly!")
-    speak("Mail Sent Successfuly!")
-
-
-def playMovie(): # Asks the Platform on which the User wants to watch a movie
-    print("On which Platform do you want to watch the movie?")
-    speak("On which Platform do you want to watch the movie?")
-    try:
-        movie_web = takeCommand().lower()
-        if ('prime' in movie_web) or ('amazon prime' in movie_web) or ('amazon prime video' in movie_web) or ('prime video' in movie_web) or ('primevideo' in movie_web):
-            print("Opening Amazon Prime...")
-            speak("Opening Amazon Prime")
-            webbrowser.open("https://primevideo.com")
-
-        elif ('netflix' in movie_web) or ('netflix.com' in movie_web) or ('netflix dot com' in movie_web) or ('series on netflix' in movie_web) or ('movies on netflix' in movie_web) or ('netflix movies' in movie_web) or ('netflix series' in movie_web):
-            print("Opening Netflix...")
-            speak("Opening Netflix")
-            webbrowser.open("https://netflix.com")
-
-        elif ('laptop' in movie_web) or ('downloaded' in movie_web) or ('my laptop' in movie_web) or ('my computer' in movie_web) or ('offline' in movie_web):
-            print("Opening Movies Folder...")
-            speak("Opening Movies Folder")
-            movie_path = "PATH\\TO\\THE\\MOVIE\\FOLDER"
-            os.startfile(movie_path)
-
-    except Exception as e:
-        print("Sorry, I couldn't get what you said, can you please repeat the platform name?")
-        speak("Sorry, I couldn't get what you said, can you please repeat the platform name?")
-        return "None"
-    return movie_web
-
-
-def search(): # Searches the user's query online on Google/YouTube
-    try:
-        print("Where do you want me to search, Google or YouTube?")
-        speak("Where do you want me to search, Google or YouTube?")
-        search_site = takeCommand().lower()
-
-        if ('on google' in search_site) or ('google' in search_site) or ('search on google' in search_site) or ('google.com' in search_site) or ('google dot com' in search_site):
-            print("What do you want me to search for on Google?")
-            speak("What do you want me to search for on Google?")
-            
-            search_item = takeCommand().lower()
-            search_item = search_item.replace("search for", '') # Strips the query and searches the keyword from the query
-            search_item = search_item.replace("search that", '')
-            search_item = search_item.replace("on google", '')
-            search_item = search_item.replace("google", '')
-            search_item = search_item.replace("search on", '')
-            search_item = search_item.replace("please look for", '')
-            search_item = search_item.replace("look for", '')
-            search_item = search_item.replace("could you", '')
-            search_item = search_item.replace("for", '')
-            search_item = search_item.replace("could you please", '')
-            search_item = search_item.replace("would you", '')
-            search_item = search_item.replace("can you", '')
-            search_item = search_item.replace("will you", '')
-            search_item = search_item.replace("location of", '')
-            
-            print(f"Searching about {search_item.title}...")
-            speak(f"Searching about {search_item}")
-            webbrowser.open(f"https://google.com/search?q={search_item.lower()}")
-
-        elif ('on youtube' in search_site) or ('youtube' in search_site) or ('search on youtube' in search_site) or ('youtube.com' in search_site) or ('youtube dot com' in search_site):
-            print("What do you want me to search for on YouTube?")
-            speak("What do you want me to search for on YouTube?")
-            
-            search_item = takeCommand().lower()
-            search_item = search_item.replace("search for", '')
-            search_item = search_item.replace("search that", '')
-            search_item = search_item.replace("on youtube", '')
-            search_item = search_item.replace("youtube", '')
-            search_item = search_item.replace("search on", '')
-            search_item = search_item.replace("please look for", '')
-            search_item = search_item.replace("look for", '')
-            search_item = search_item.replace("could you", '')
-            search_item = search_item.replace("for", '')
-            search_item = search_item.replace("could you please", '')
-            search_item = search_item.replace("would you", '')
-            search_item = search_item.replace("can you", '')
-            search_item = search_item.replace("will you", '')
-
-            print(f"Searching about {search_item.title()} on YouTube...")
-            speak(f"Searching about {search_item} on YouTube...")
-            webbrowser.open(f"https://www.youtube.com/results?search_query={search_item.lower()}")
-    except Exception as e:
-        speak("Couldn't understand what you said, can you please repeat?")
-        print("Couldn't understand what you said, can you please repeat?")
-    return search_site
-
-
-# Initialising some Query Variables to later check if the Query is equal to these variables or not
-
-how_are_you_var = 'hey how are you' or 'how are you' or 'hello' or 'hi' or "how's it going" or 'how is it going' or "what's up" or 'whats up' or 'how do you do' or 'how have you been' or 'how are you doing' or 'how are you feeling' or 'how are you today' or 'how are you doing today'
-
-
-your_day_var = 'how is your day' or 'how is your day going' or 'how is your day been' or 'how has your day been' or 'how has your day gone' or 'how has your day been going' or 'how is your day so far' or 'how has your day been so far'
-
-
-capabilities_var = 'what can you do' or 'what are your capabilities' or 'what are your functions' or 'what are your features' or 'what stuff can you do' or 'what stuff can you help me with' or 'what stuff can you assist me with' or 'what stuff can you do for me' or 'what all can you do' or 'what all can you help me with' or 'what all can you assist me with' or 'what all can you do for me'
-
-
-thankyou_var = 'thank you' or 'thanks' or 'thankyou' or 'thanks a lot' or 'thank you so much' or 'thanks a lot for your help' or 'thank you so much for your help' or 'thanks a lot for helping me' or 'thank you so much for helping me' or 'thank you very much' or 'thanks very much'
-
-
-send_email_var = 'send email' or 'send me an email' or 'email to' or 'email me' or 'can you send an email' or 'could you send an email' or 'can you send me an email' or 'could you send me an email' or 'send an email to someone'
-
-
-movie_var = 'watch movie' or 'movie' or 'watch a movie' or 'i want to watch a movie' or 'i want to watch movie' or 'can we watch a movie' or 'could we watch a movie' or 'can we watch movie' or 'could we watch movie' or "let's watch a movie" or "let's watch movie"
-
-
-weather_var = 'weather' or 'weather report' or 'weather reports' or 'tell me the weather' or 'tell me the weather report' or 'tell me the weather reports' or 'what is the weather' or 'what is the weather report' or 'what is the weather reports' or 'how is the weather' or 'how is the weather report' or 'how is the weather reports'
-
-
-time_var = 'the time' or 'tell me the time' or 'what is the time' or 'can you tell me the time' or 'could you tell me the time' or 'do you know the time' or 'do you have the time' or 'could you please tell me the time' or 'can you please tell me the time'
-
-
-calculator_var = 'open calculator' or 'calculator' or 'start calculator' or 'launch calculator' or 'can you open calculator' or 'could you open calculator' or 'can you start calculator' or 'could you start calculator' or 'can you launch calculator' or 'could you launch calculator'
-
-
-search_var = 'search online' or 'search for' or 'search something' or 'google' or 'look up' or 'look for' or 'look something' or 'can you search' or 'could you please search' or 'can you google' or 'could you google' or 'please search for'
-
-
-location_var = 'where is' or 'location of' or 'locate' or 'find location of' or 'find the location of' or 'find where is' or "find where's" or "where's" or 'can you locate' or 'could you please locate' or 'can you find location of' or 'could you find location of' or 'can you find the location of' or 'could you find the location of'
-
-
-wiki_var = 'wikipedia' or 'tell me about' or 'who is' or 'information on' or 'info on' or 'details on' or 'what is' or 'could you tell me about' or 'can you tell me about' or 'could you please tell me about' or 'can you please tell me about'
-
-
-changeVoice_var = 'change your voice' or 'change voice' or 'switch voice' or 'change to another voice' or 'switch to another voice' or 'change your tone' or 'change tone' or 'switch tone' or 'change to another tone' or 'switch to another tone'
-
-
-vscode_var = 'open vs code' or 'open visual studio code' or 'start vs code' or 'start visual studio code' or 'launch vs code' or 'launch visual studio code' or 'can you open vs code' or 'could you open vs code' or 'can you open visual studio code' or 'could you open visual studio code' or 'can you start vs code' or 'could you start vs code' or 'can you start visual studio code' or 'could you start visual studio code' or 'can you launch vs code' or 'could you launch vs code' or 'can you launch visual studio code' or 'could you launch visual studio code' or 'run vs code' or 'run visual studio code' or 'start visual studio code'
-
-
-tempFiles_var = 'delete temporary files' or 'delete temp files' or 'clear temporary files' or 'clear temp files' or 'remove temporary files' or 'remove temp files' or 'delete all temporary files' or 'delete all temp files' or 'clear all temporary files' or 'clear all temp files' or 'remove all temporary files' or 'remove all temp files'
-
-
-recycleBin_var = 'empty recycle bin' or 'clear recycle bin' or 'delete recycle bin' or 'empty the recycle bin' or 'clear the recycle bin' or 'delete the recycle bin' or 'empty my recycle bin' or 'clear my recycle bin' or 'delete my recycle bin'
-
-
-sleep_var = 'sleep' or 'go away' or "don't disturb" or 'rest' or 'nap' or 'wait' or 'wait for sometime' or 'wait for some time' or 'wait for a while' or 'keep quiet' or 'be quiet' or 'hold on' or 'just wait'
-
-
-exit_var = 'exit' or 'quit' or 'terminate' or 'leave' or 'end' or 'stop' or 'break' or 'close' or 'discontinue' or 'shutdown' or 'shut down' or 'abort' or 'hang up' or 'log off' or 'logoff' or 'sign out' or 'signout' or 'goodbye' or 'bye' or 'see you later' or 'see ya later' or 'see you' or 'see ya'
-
-# =========================================================
-""" EVERYTHING STARTS HERE! """
-
-if __name__ == '__main__':
-    PlaySound(system_ready_sfx, SND_ASYNC)
-    PlaySound(wish_me_sfx, SND_ASYNC)
-    pyautogui.sleep(1)
-    wishMe() # Calling the function to wish the user
-
-    while True:
-        query = takeCommand().lower()  # Takes the voice command as USER's "QUERY"
-
-        # Greetings and Basic Communication ===========================================================
-
-        if how_are_you_var in query:
-            print("Doing great! Please tell me how may I help you?")
-            speak("Doing great! Please tell me how may I help you?")
-
-        elif your_day_var in query:
-            print("It's been a good day so far, thanks for asking!")
-            speak("It's been a good day so far, thanks for asking!")
-
-        elif capabilities_var in query:
-            print("I can do a lot of things, like opening apps, sites, searching online, telling you the weather reports, sending emails, and much more!")
-            speak("I can do a lot of things, like opening apps, sites, searching online, telling you the weather reports, sending emails, and much more!")
-			print("Just say 'help me' or 'I  need help' if you need any help from me or repeat this later in future!")
-			speak("Just say 'help me' or 'I  need help' if you need any help from me or repeat this later in future!")
-
-        elif thankyou_var in query:
-            print("It's my pleasure to help you!")
-            speak("It's my pleasure to help you!")
-
-        # EXTRAS ===========================================================
-
-        elif send_email_var in query:
-            print("Whome should I send the email to?")
-            speak("Whome should I send the email to?")
-            to_person = takeCommand().lower()
-
-            if 'dad' in to_person:
-                print("What do you want me to write in the SUBJECT FILED?")
-                speak("What do you want me to write in the SUBJECT FILED?")
-				mail_dad = "dad@example.com" # Respective Email IDs should be written here
-                mail_sub = takeCommand().title()
-                print("What do you want me to write in the Email?")
-                speak("What do you want me to write in the Email?")
-                mail_content = takeCommand()
-                Email(mail_dad, mail_content, mail_sub)
-
-            elif 'mom' in to_person:
-                print("What do you want me to write in the SUBJECT FILED?")
-                speak("What do you want me to write in the SUBJECT FILED?")
-				mail_mom = "mom@example.com"
-                mail_sub = takeCommand().title()
-                print("What do you want me to write in the Email?")
-                speak("What do you want me to write in the Email?")
-                mail_content = takeCommand()
-                Email(mail_mom, mail_content, mail_sub)
-
-            elif 'myself' in to_person:
-                print("What do you want me to write in the SUBJECT FILED?")
-                speak("What do you want me to write in the SUBJECT FILED?")
-				mail_myself = "me@gmail.com"
-                mail_sub = takeCommand().title()
-                print("What do you want me to write in the Email?")
-                speak("What do you want me to write in the Email?")
-                mail_content = takeCommand()
-                Email(mail_myself, mail_content, mail_sub)
-
-        elif movie_var in query:
-            playMovie()
-
-        elif weather_var in query:
-            print("Opening up today's Weather Reports..!")
-            speak("Opening up today's Weather Reports")
-            webbrowser.open_new_tab('https://www.google.com/search?q=weather+reports+now')
-
-        elif time_var in query:
-            h = datetime.datetime.now().hour
-            m = datetime.datetime.now().minute
-            print(f"The time is {h}:{m}")
-            speak(f"The time is {h} {m}")
-
-        elif calculator_var in query:
-            print("Opening Calculator...")
-            speak("Opening Calculator")
-            pyautogui.hotkey('win', 's')
-            pyautogui.write('calculator')
-            pyautogui.press('enter')
-            print("You can start your calculation, I will sleep for 2 minutes.")
-            speak("You can start your calculation, I will sleep for 2 minutes")
-            pyautogui.sleep(120)
-
-        # YOUTUBE CHANNELS =================================================
-
-        elif ('mister beast' in query) or ('mr beast' in query):
-            print("Opening Mr Beast's YouTube channel...")
-            speak("Opening Mister Beast's YouTube channel")
-            webbrowser.open('https://www.youtube.com/user/MrBeast6000')
-        
-        elif ('carryminati' in query) or ('minati' in query):
-            print("Opening CarryMinati's YouTube channel...")
-            speak("Opening CarryMinati's YouTube channel")
-            webbrowser.open('https://www.youtube.com/c/CarryMinati')
-
-        elif ('ashish chanchlani' in query) or ('chanchlani' in query):
-            print("Opening Ashish Chanchlani's YouTube channel...")
-            speak("Opening Ashish Chanchlani's YouTube channel")
-            webbrowser.open('https://www.youtube.com/c/AshishChanchlaniVines')
-
-		"""
-		TEMPLATE TO CREATE MORE SUCH YOUTUBE LINKS
-  
-		elif ('NAME' in query):
-			print("Opening NAME's YouTube channel...")
-            speak("Opening NAME's YouTube channel")
-            webbrowser.open('https://www.youtube.com/c/LINK')
-		"""
-        
-        # ONLINE SEARCH =========================================================
-
-        elif search_var in query:
-            search()
-
-        elif location_var in query:
-            try:
-                location = query.replace("where is", '') # Searches the location asked in the query
-                location = query.replace("could you find the location of", '')
-                location = query.replace("can you find the location of", '')
-                location = query.replace("could you find location of", '')
-                location = query.replace("can you find location of", '')
-                location = query.replace("could you please locate", '')
-                location = query.replace("find the location of", '')
-                location = query.replace("find location of", '')
-                location = query.replace("can you locate", '')
-                location = query.replace("find where is", '')
-                location = query.replace("find where's", '')
-                location = query.replace("location of", '')
-                location = query.replace("where's", '')
-                location = query.replace("locate", '')
-
-                webbrowser.open(f"https://www.google.com/maps/place/{location}")
-                print(f"Opening Google Maps and checking about {location}...")
-                speak(f"Opening Google Maps and checking about {location}")
-            except Exception:
-                print(f"There was some problem in searching for {location}.")
-                speak(f"There was some problem in searching for {location}.")
-
-        elif wiki_var in query:
-            print("What should I search on Wikipedia?")
-            speak("What should I search on Wikipedia?")
-            wiki_req = takeCommand().lower()
-            
-            print("Searching on Wikipedia...")
-            speak("Searching on Wikipedia")
-
-            wiki_req = wiki_req.replace("could you please tell me about", "")
-            wiki_req = wiki_req.replace("can you please tell me about", "")
-            wiki_req = wiki_req.replace("could you tell me about", "")
-            wiki_req = wiki_req.replace("can you tell me about", "")
-            wiki_req = wiki_req.replace("could you look please", "")
-            wiki_req = wiki_req.replace("search wikipedia", "")
-            wiki_req = wiki_req.replace("could you please", "")
-            wiki_req = wiki_req.replace("please look for", "")
-            wiki_req = wiki_req.replace("wikipedia about", "")
-            wiki_req = wiki_req.replace("information on", "")
-            wiki_req = wiki_req.replace("tell me about", "")
-            wiki_req = wiki_req.replace("search that", "")
-            wiki_req = wiki_req.replace("search for", "")
-            wiki_req = wiki_req.replace("details on", "")
-            wiki_req = wiki_req.replace("search on", "")
-            wiki_req = wiki_req.replace("wikipedia", "")
-            wiki_req = wiki_req.replace("look for", "")
-            wiki_req = wiki_req.replace("where is", "")
-            wiki_req = wiki_req.replace("what is", "")
-            wiki_req = wiki_req.replace("info on", "")
-            wiki_req = wiki_req.replace("who is", "")
-            
-            print(f"Searching Wikipedia about {wiki_req}...")
-            speak(f"Searching Wikipedia about {wiki_req}")
-			# Searches the query on Wikipedia and prints 3 sentences (change the int value to get the desired number of sentences)
-            results = wikipedia.summary(wiki_req, sentences=3)
-            print(f"According to Wikipedia,\n{results}")
-            speak(f"According to Wikipedia,\n{results}")
-
-        # CHANGE VOICE =====================================================
-        elif changeVoice_var in query:
-            print("Changing voice...")
-            speak("Changing voice")
-            if bot_voice == 1: # Zira to David
-                bot_voice = 0
-                engine.setProperty('voice', voices[bot_voice].id)
-                print("Voice Changed to DAVID")
-                speak("Voice Changed to DAVID")
-            elif bot_voice == 0: # David to Zira
-                bot_voice = 1
-                engine.setProperty('voice', voices[bot_voice].id)
-                print("Voice changed to ZIRA")
-                speak("Voice changed to ZIRA")
-
-        # OPENING APPS & SITES ======================================================
-
-		elif ('open youtube' in query) or ('open youtube.com' in query) or ('open youtube dot com' in query):
-            webbrowser.open('https://www.youtube.com') # Links can be attached to open the Site
-            print("Opening YouTube...")
-            speak("Opening YouTube")
-
-        elif 'open discord' in query:
-            discord_path = "PATH\\TO\\DISCORD\\Discord.exe"
-            os.startfile(discord_path) # App Path can be attached to open the app
-            print("Opening Discord...")
-            speak("Opening Discord")
-
-        elif vscode_var in query:
-            pyautogui.hotkey('win', '9') # Pinned Position of the App on the Taskbar can also be used to open any app
-            print("Opening Visual Studio Code...")
-            speak("Opening Visual Studio Code")
-
-        elif ('open whatsapp' in query) or ('open whats app' in query) or ("open what's app" in query):
-            pyautogui.hotkey('win', '2') # "2" means the position of WhatsApp on the taskbar is 2
-            print("Opening Whatsapp...")
-            speak("Opening Whatsapp...")
-
-        elif ('open amazon' in query) or ('amazon.in' in query) or ('amazon dot in' in query):
-            webbrowser.open("https://www.amazon.in")
-            print("Opening Amazon...")
-            speak("Opening Amazon")
-
-        elif 'open instagram' in query:
-            webbrowser.open('https://www.instagram.com')
-            print("Opening Instagram...")
-            speak("Opening Instagram")
-
-        elif ('open settings' in query) or ('open setting' in query):
-            pyautogui.hotkey('win', 'i')
-            print("Opening System Settings...") 
-            speak("Opening System Settings")
-
-        elif ('open brave browser' in query) or ('open brave' in query):
-            brave_path = "PATH\\TO\\BRAVE\\brave.exe"
-            webbrowser.open_new_tab(brave_path)
-            print("Opening Brave Browser...")
-            speak("Opening Brave Browser")
-
-        elif ('open drive' in query) or ('open google drive' in query):
-            print("Opening Google Drive...")
-            speak("Opening Google Drive")
-            webbrowser.open("https://drive.google.com")
-        
-        elif ('open gmail' in query) or ('open google mail' in query) or ('open g mail' in query):
-            print("Opening Gmail...")
-            speak("Opening Gmail")
-            webbrowser.open("https://mail.google.com")
-
-        elif 'open chrome' in query:
-            chrome_path = "PATH\\TO\CHROME\\chrome.exe"
-            webbrowser.open_new_tab(chrome_path)
-            print("Opening Chrome...")
-            speak("Opening Chrome")
-
-        # MUSIC ============================================================
-        elif 'open spotify' in query:
-            spotify_path = "PATH\\TO\\SPOTIFY\\Spotify.exe"
-            os.startfile(spotify_path)
-            print("Opening Spotify...")
-            speak("Opening Spotify")
-
-            print("Should I play any of your playlists?")
-            speak("Should I play any of your playlists?")
-            decision = takeCommand().lower()
-            if 'yes' in decision:
-                print("Then which playlist would you like me to play?")
-                speak("Then which playlist would you like me to play?")
-                playlistName = takeCommand().lower()
-
-                if 'playlist 1' in playlistName:
-                    print("Playing PLAYLIST-1")
-                    speak("Playing PLAYLIST-1")
-                    webbrowser.open("https://open.spotify.com/playlist/LINK-TO-PLAYLIST-1")
-					print("Terminating now, Goodbye!")
-                	speak("Terminating now, Goodbye!")
-                    break
-
-                elif 'playlist 2' in playlistName:
-                    print("Playing PLAYLIST-2")
-                    speak("Playing PLAYLIST-2")
-                    webbrowser.open("https://open.spotify.com/playlist/LINK-TO-PLAYLIST-2")
-                    print("Terminating now, Goodbye!")
-                	speak("Terminating now, Goodbye!")
-                    break
-
-                elif 'playlist 3' in playlistName:
-                    print("Playing PLAYLIST-3")
-                    speak("Playing PLAYLIST-3")
-                    webbrowser.open("https://open.spotify.com/playlist/LINK-TO-PLAYLIST-3")
-                    print("Terminating now, Goodbye!")
-                	speak("Terminating now, Goodbye!")
-                    break
-
-            elif 'no' in decision:
-                print("Okay, will continue with the last song playing!")
-                speak("Okay, will continue with the last song playing!")
-                print("Also, Should I TERMINATE ?")
-                speak("Also, Should I Terminate?")
-                yes_no = takeCommand().lower()
-                if ('yes' in yes_no) or ('sure' in yes_no):
-                    print("Sure! Goodbye.")
-                    speak("Sure! Goodbye.")
-					pyautogui.press('space')
-                    break
-
-                elif 'no' in yes_no:
-                    print("Sure!")
-                    speak("Sure!")
-
-        # DELETING TEMP FILES =======================================================
-        elif tempFiles_var in query:
-            print("Deleting all the Temporary Files...")
-            speak("Deleting all the Temporary Files...")
-			# Takes control of your mouse and keyboard and deletes the temporary files
-
-            # ------------ %temp% files --------------
-            pyautogui.sleep(2)
-            pyautogui.hotkey('win', 'r')
-            pyautogui.write("%temp%", 0.1)
-            pyautogui.sleep(2)
-            pyautogui.press('enter')
-            pyautogui.sleep(3)
-            pyautogui.hotkey('ctrl', 'a')
-            pyautogui.press('delete')
-            pyautogui.sleep(3)
-            pyautogui.press('up')
-            pyautogui.press('enter')
-            pyautogui.press('down')
-            pyautogui.press('right')
-            pyautogui.press('enter')
-            pyautogui.sleep(2)
-            pyautogui.hotkey('ctrl', 'w')
-
-            pyautogui.sleep(2)
-
-            # ------------ Temp files --------------
-            pyautogui.hotkey('win', 'r')
-            pyautogui.write("Temp", 0.1)
-            pyautogui.sleep(2)
-            pyautogui.press('enter')
-            pyautogui.sleep(3)
-            pyautogui.hotkey('ctrl', 'a')
-            pyautogui.press('delete')
-            pyautogui.sleep(3)
-            pyautogui.press('up')
-            pyautogui.press('enter')
-            pyautogui.press('down')
-            pyautogui.press('right')
-            pyautogui.press('enter')
-            pyautogui.sleep(2)
-            pyautogui.hotkey('ctrl', 'w')
-
-        elif recycleBin_var in query:
-            print("Emptying Recycle Bin from your Computer...")
-            speak("Emptying Recycle Bin from your Computer")
-            pyautogui.hotkey('win', 'd')
-            pyautogui.sleep(1)
-            pyautogui.write('recy', 0.1)
-            pyautogui.press('enter')
-            pyautogui.sleep(2)
-            pyautogui.hotkey('ctrl', 'a')
-            pyautogui.press('delete')
-            pyautogui.press('enter')
-            pyautogui.sleep(3)
-            pyautogui.hotkey('ctrl', 'w')
-            pyautogui.hotkey('alt', 'tab')
-
-        # EXIT & SLEEP =============================================================
-        elif sleep_var in query:
-            try:
-                print("Okay, how many seconds shall I sleep for?")
-                speak("Okay, how many seconds shall I sleep for?")
-                s_time = takeCommand().lower()
-                sec = int(s_time.replace('seconds', ''))
-                sec = int(s_time.replace('second', ''))
-                print(f"Going to sleep for {sec} seconds.")
-                speak(f"Going to sleep for {sec} seconds.")
-                pyautogui.sleep(sec)
-            except Exception as e:
-                print("Couldn't get what you said.")
-                speak("Couldn't get what you said.")
-                print("Please repeat the Command")
-                speak("Please repeat the Command")
-        
-        elif exit_var in query:
-            print("Okay, I am TERMINATING now. Run the code again if you ever need some assistance. Goodbye!")
-            speak("Okay, I am TERMINATING now. Run the code again if you ever need some assistance. Goodbye!")
-            PlaySound(exit_sfx, SND_ASYNC)
+    pyautogui.hotkey("ctrl", "w")
+    respond("Email sent successfully.")
+
+
+def handle_email_command() -> None:
+    """Prompt the user for recipient, subject, and body, then send the email."""
+    respond("Whom should I send the email to?")
+    recipient_query = take_command().lower()
+
+    matched_email = None
+    for contact_name, email_address in EMAIL_CONTACTS.items():
+        if contact_name in recipient_query:
+            matched_email = email_address
             break
+
+    if not matched_email:
+        respond("Recipient not found in configured contacts.")
+        return
+
+    respond("What should the subject of the email be?")
+    subject = take_command().title()
+    if not subject:
+        return
+
+    respond("What would you like me to write in the email?")
+    content = take_command()
+    if not content:
+        return
+
+    send_email(matched_email, content, subject)
+
+
+def play_movie() -> None:
+    """Prompt for a streaming platform or local folder and open it."""
+    respond("Which platform would you like to use to watch a movie?")
+    platform = take_command().lower()
+    if not platform:
+        return
+
+    prime_triggers = (
+        "prime",
+        "amazon prime",
+        "amazon prime video",
+        "prime video",
+        "primevideo",
+    )
+    netflix_triggers = (
+        "netflix",
+        "netflix.com",
+        "netflix dot com",
+        "series on netflix",
+        "movies on netflix",
+        "netflix movies",
+        "netflix series",
+    )
+    local_triggers = (
+        "laptop",
+        "downloaded",
+        "my laptop",
+        "my computer",
+        "offline",
+    )
+
+    if matches_any(platform, prime_triggers):
+        respond("Opening Amazon Prime Video...")
+        webbrowser.open("https://primevideo.com")
+    elif matches_any(platform, netflix_triggers):
+        respond("Opening Netflix...")
+        webbrowser.open("https://netflix.com")
+    elif matches_any(platform, local_triggers):
+        launch_path("movies_folder", "Movies folder")
+    else:
+        respond(
+            "Platform not recognized. Please try Amazon Prime, Netflix, or offline."
+        )
+
+
+def search_online() -> None:
+    """Prompt for a search engine (Google or YouTube) and open search results."""
+    respond("Where would you like me to search, Google or YouTube?")
+    search_site = take_command().lower()
+    if not search_site:
+        return
+
+    google_triggers = (
+        "on google",
+        "google",
+        "search on google",
+        "google.com",
+        "google dot com",
+    )
+    youtube_triggers = (
+        "on youtube",
+        "youtube",
+        "search on youtube",
+        "youtube.com",
+        "youtube dot com",
+    )
+
+    if matches_any(search_site, google_triggers):
+        respond("What would you like me to search for on Google?")
+        raw_query = take_command().lower()
+        search_term = clean_query(raw_query, GOOGLE_FILLER_PHRASES)
+        if not search_term:
+            return
+        respond(f"Searching Google for {search_term.title()}...")
+        webbrowser.open(f"https://www.google.com/search?q={quote_plus(search_term)}")
+
+    elif matches_any(search_site, youtube_triggers):
+        respond("What would you like me to search for on YouTube?")
+        raw_query = take_command().lower()
+        search_term = clean_query(raw_query, YOUTUBE_FILLER_PHRASES)
+        if not search_term:
+            return
+        respond(f"Searching YouTube for {search_term.title()}...")
+        webbrowser.open(
+            f"https://www.youtube.com/results?search_query={quote_plus(search_term)}"
+        )
+
+    else:
+        respond("Please specify either Google or YouTube.")
+
+
+def search_location(query: str) -> None:
+    """Open Google Maps for the location mentioned in the voice query."""
+    location = clean_query(query, LOCATION_FILLER_PHRASES)
+    if not location:
+        respond("Please specify a location to search for.")
+        return
+
+    try:
+        webbrowser.open(f"https://www.google.com/maps/place/{quote_plus(location)}")
+        respond(f"Opening Google Maps for {location.title()}...")
+    except (webbrowser.Error, OSError):
+        respond(f"Unable to search for the location {location}.")
+
+
+def search_wikipedia() -> None:
+    """Prompt for a topic and read a concise summary from Wikipedia."""
+    respond("What topic should I search on Wikipedia?")
+    raw_query = take_command().lower()
+    topic = clean_query(raw_query, WIKIPEDIA_FILLER_PHRASES)
+    if not topic:
+        return
+
+    respond(f"Searching Wikipedia for {topic.title()}...")
+    try:
+        summary = wikipedia.summary(topic, sentences=WIKIPEDIA_SENTENCES)
+        respond(
+            f"According to Wikipedia:\n{summary}", f"According to Wikipedia, {summary}"
+        )
+    except wikipedia.exceptions.DisambiguationError:
+        respond(
+            f"Multiple Wikipedia articles match '{topic}'. Please be more specific."
+        )
+    except wikipedia.exceptions.PageError:
+        respond(f"No Wikipedia article was found for '{topic}'.")
+    except (wikipedia.exceptions.WikipediaException, OSError):
+        respond("Unable to retrieve information from Wikipedia at this time.")
+
+
+def toggle_voice() -> None:
+    """Switch between available Windows SAPI5 voices (David and Zira)."""
+    global current_voice_index
+
+    if len(voices) < 2:
+        respond("Only one system voice is available.")
+        return
+
+    respond("Changing voice...")
+    if current_voice_index == 1:
+        current_voice_index = 0
+        voice_name = "David"
+    else:
+        current_voice_index = 1
+        voice_name = "Zira"
+
+    engine.setProperty("voice", voices[current_voice_index].id)
+    respond(f"Voice changed to {voice_name}.")
+
+
+def handle_spotify() -> bool:
+    """Launch Spotify and optionally start a configured playlist.
+
+    Returns True if the assistant should terminate after starting playback.
+    """
+    launch_path("spotify", "Spotify")
+    respond("Would you like me to play one of your playlists?")
+    decision = take_command().lower()
+
+    if matches_any(decision, ("yes", "sure", "yeah")):
+        respond("Which playlist would you like me to play?")
+        playlist_query = take_command().lower()
+
+        for trigger, (display_name, url) in SPOTIFY_PLAYLISTS.items():
+            if trigger in playlist_query:
+                respond(f"Playing {display_name}...")
+                webbrowser.open(url)
+                respond("Terminating now. Goodbye.")
+                play_sfx("exit")
+                return True
+
+        respond("Playlist not recognized.")
+        return False
+
+    if matches_any(decision, ("no", "nope")):
+        respond("Continuing with the previous track.")
+        respond("Should I terminate now?")
+        confirm = take_command().lower()
+        if matches_any(confirm, ("yes", "sure")):
+            respond("Terminating now. Goodbye.")
+            pyautogui.press("space")
+            play_sfx("exit")
+            return True
+        if matches_any(confirm, ("no", "nope")):
+            respond("Understood. Standing by.")
+
+    return False
+
+
+def clear_temp_directory(directory_alias: str) -> None:
+    """Open a Windows temporary folder via Run dialog and delete its contents."""
+    pyautogui.hotkey("win", "r")
+    pyautogui.write(directory_alias, interval=0.1)
+    pyautogui.sleep(2)
+    pyautogui.press("enter")
+    pyautogui.sleep(3)
+    pyautogui.hotkey("ctrl", "a")
+    pyautogui.press("delete")
+    pyautogui.sleep(3)
+    pyautogui.press("up")
+    pyautogui.press("enter")
+    pyautogui.press("down")
+    pyautogui.press("right")
+    pyautogui.press("enter")
+    pyautogui.sleep(2)
+    pyautogui.hotkey("ctrl", "w")
+
+
+def clear_temp_files() -> None:
+    """Delete files from both user (%temp%) and system (Temp) directories."""
+    respond("Deleting temporary files...")
+    pyautogui.sleep(2)
+    clear_temp_directory("%temp%")
+    pyautogui.sleep(2)
+    clear_temp_directory("Temp")
+
+
+def empty_recycle_bin() -> None:
+    """Open and empty the Windows Recycle Bin via GUI automation."""
+    respond("Emptying the Recycle Bin...")
+    pyautogui.hotkey("win", "d")
+    pyautogui.sleep(1)
+    pyautogui.write("recy", interval=0.1)
+    pyautogui.press("enter")
+    pyautogui.sleep(2)
+    pyautogui.hotkey("ctrl", "a")
+    pyautogui.press("delete")
+    pyautogui.press("enter")
+    pyautogui.sleep(3)
+    pyautogui.hotkey("ctrl", "w")
+    pyautogui.hotkey("alt", "tab")
+
+
+def handle_sleep() -> None:
+    """Pause the assistant for a user-specified duration in seconds."""
+    respond("How many seconds should I sleep for?")
+    duration_query = take_command().lower()
+    match = re.search(r"\d+", duration_query)
+    if not match:
+        respond("Could not determine the duration. Please repeat the command.")
+        return
+
+    seconds = int(match.group())
+    respond(f"Sleeping for {seconds} seconds.")
+    pyautogui.sleep(seconds)
+
+
+# ---------------------------------------------------------------------------
+# Command Dispatcher
+# ---------------------------------------------------------------------------
+
+
+def handle_command(query: str) -> bool:
+    """Process a single voice command. Returns False to exit the main loop."""
+    # Conversational responses
+    if matches_any(query, HOW_ARE_YOU_PHRASES):
+        respond("I am doing well. How may I assist you?")
+
+    elif matches_any(query, YOUR_DAY_PHRASES):
+        respond("It has been a productive day so far. Thank you for asking.")
+
+    elif matches_any(query, CAPABILITIES_PHRASES):
+        respond(
+            "I can open applications and websites, search Google, YouTube, "
+            "Google Maps, and Wikipedia, check the time and weather, send "
+            "emails, play Spotify playlists, and perform basic system cleanup."
+        )
+
+    elif matches_any(query, THANK_YOU_PHRASES):
+        respond("You are welcome. It is my pleasure to assist you.")
+
+    # Productivity and utilities
+    elif matches_any(query, SEND_EMAIL_PHRASES):
+        handle_email_command()
+
+    elif matches_any(query, MOVIE_PHRASES):
+        play_movie()
+
+    elif matches_any(query, WEATHER_PHRASES):
+        respond("Opening current weather reports...")
+        webbrowser.open_new_tab("https://www.google.com/search?q=weather+reports+now")
+
+    elif matches_any(query, TIME_PHRASES):
+        now = datetime.datetime.now()
+        respond(
+            f"The current time is {now:%H:%M}.",
+            f"The current time is {now.hour} {now.minute:02d}.",
+        )
+
+    elif matches_any(query, CALCULATOR_PHRASES):
+        respond("Opening Calculator...")
+        pyautogui.hotkey("win", "s")
+        pyautogui.write("calculator")
+        pyautogui.press("enter")
+        respond("You may begin your calculations. I will pause for two minutes.")
+        pyautogui.sleep(120)
+
+    elif matches_any(query, CHANGE_VOICE_PHRASES):
+        toggle_voice()
+
+    # Applications and websites (checked before generic search triggers)
+    elif matches_any(
+        query, ("open youtube", "open youtube.com", "open youtube dot com")
+    ):
+        webbrowser.open("https://www.youtube.com")
+        respond("Opening YouTube...")
+
+    elif matches_any(query, ("open discord",)):
+        launch_path("discord", "Discord")
+
+    elif matches_any(query, VSCODE_PHRASES):
+        pyautogui.hotkey("win", VSCODE_TASKBAR_KEY)
+        respond("Opening Visual Studio Code...")
+
+    elif matches_any(query, ("open whatsapp", "open whats app", "open what's app")):
+        pyautogui.hotkey("win", WHATSAPP_TASKBAR_KEY)
+        respond("Opening WhatsApp...")
+
+    elif matches_any(query, ("open amazon", "amazon.in", "amazon dot in")):
+        webbrowser.open("https://www.amazon.in")
+        respond("Opening Amazon...")
+
+    elif matches_any(query, ("open instagram",)):
+        webbrowser.open("https://www.instagram.com")
+        respond("Opening Instagram...")
+
+    elif matches_any(query, ("open settings", "open setting")):
+        pyautogui.hotkey("win", "i")
+        respond("Opening System Settings...")
+
+    elif matches_any(query, ("open brave browser", "open brave")):
+        launch_path("brave", "Brave Browser")
+
+    elif matches_any(query, ("open drive", "open google drive")):
+        respond("Opening Google Drive...")
+        webbrowser.open("https://drive.google.com")
+
+    elif matches_any(query, ("open gmail", "open google mail", "open g mail")):
+        respond("Opening Gmail...")
+        webbrowser.open("https://mail.google.com")
+
+    elif matches_any(query, ("open chrome",)):
+        launch_path("chrome", "Google Chrome")
+
+    elif matches_any(query, ("open spotify",)):
+        if handle_spotify():
+            return False
+
+    # YouTube channel shortcuts
+    elif any(matches_any(query, triggers) for triggers, _ in YOUTUBE_CHANNELS.values()):
+        for channel_name, (triggers, url) in YOUTUBE_CHANNELS.items():
+            if matches_any(query, triggers):
+                respond(f"Opening {channel_name}'s YouTube channel...")
+                webbrowser.open(url)
+                break
+
+    # Online search and lookups
+    elif matches_any(query, LOCATION_PHRASES):
+        search_location(query)
+
+    elif matches_any(query, WIKIPEDIA_PHRASES):
+        search_wikipedia()
+
+    elif matches_any(query, SEARCH_PHRASES):
+        search_online()
+
+    # System maintenance
+    elif matches_any(query, TEMP_FILES_PHRASES):
+        clear_temp_files()
+
+    elif matches_any(query, RECYCLE_BIN_PHRASES):
+        empty_recycle_bin()
+
+    # Power and lifecycle controls
+    elif matches_any(query, SLEEP_PHRASES):
+        handle_sleep()
+
+    elif matches_any(query, EXIT_PHRASES):
+        respond(
+            "Terminating now. Run the script again whenever you need assistance. Goodbye."
+        )
+        play_sfx("exit")
+        return False
+
+    return True
+
+
+def main() -> None:
+    """Initialize startup audio cues, greet the user, and run the command loop."""
+    play_sfx("system_ready")
+    pyautogui.sleep(0.5)
+    play_sfx("wish_me")
+    pyautogui.sleep(1)
+    wish_user()
+
+    try:
+        while True:
+            query = take_command().lower()
+            if not query:
+                continue
+            if not handle_command(query):
+                break
+    except KeyboardInterrupt:
+        print("\nAssistant stopped by user.")
+        play_sfx("exit")
+
+
+if __name__ == "__main__":
+    main()
