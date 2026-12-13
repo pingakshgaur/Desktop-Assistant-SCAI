@@ -7,6 +7,7 @@ and GUI automation.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import ctypes
 import datetime
@@ -22,11 +23,13 @@ import shutil
 import socket
 import string
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -560,6 +563,9 @@ IDENTITY_PHRASES = (
     "who are you",
     "what is your name",
     "what's your name",
+    "what is your good name",
+    "what's your good name",
+    "your good name",
     "introduce yourself",
     "tell me about yourself",
 )
@@ -842,8 +848,16 @@ WAKE_UP_PHRASES = (
     "wake up",
     "hey scai",
     "hey sky",
+    "ok sky",
+    "okay sky",
+    "hello sky",
+    "hi sky",
+    "hello scai",
+    "s c a i",
     "scai",
+    "skai",
     "sky",
+    "skye",
     "come back",
     "i am back",
     "i'm back",
@@ -978,7 +992,9 @@ WIKIPEDIA_FILLER_PHRASES = (
 # ---------------------------------------------------------------------------
 
 tts_lock = threading.Lock()
+timers_lock = threading.Lock()
 active_timers: list[threading.Timer] = []
+tracked_timers: list[dict[str, Any]] = []
 command_history: list[str] = []
 last_spoken_response = ""
 stopwatch_start: float | None = None
@@ -988,17 +1004,262 @@ voices: list[Any] = []
 current_voice_index = VOICE_INDEX
 current_speech_rate = DEFAULT_SPEECH_RATE
 current_speech_volume = DEFAULT_SPEECH_VOLUME
+recognition_language = RECOGNITION_LANGUAGE
+sfx_enabled = True
+tts_muted = False
+
+# Optional runtime hooks attached by the SCAI v2 GUI/Server hub
+_event_hook: Callable[[str, dict[str, Any]], None] | None = None
+_tts_hook: Callable[[str], None] | None = None
+_input_hook: Callable[[bool], str] | None = None
+_confirm_hook: Callable[[str], bool] | None = None
+_url_hook: Callable[[str, str], bool] | None = None
+_display_hook: Callable[[dict[str, Any]], None] | None = None
+_standby_stop_event: threading.Event | None = None
+
+
+def _emit(event_type: str, payload: dict[str, Any] | None = None) -> None:
+    """Safely notify an attached runtime/UI event observer."""
+    if _event_hook is not None:
+        try:
+            _event_hook(event_type, payload or {})
+        except Exception:
+            pass
+
+
+def apply_persisted_settings() -> None:
+    """Load saved UI preferences and path/contact overrides from DATA_FILE."""
+    global current_voice_index, current_speech_rate, current_speech_volume
+    global recognition_language, sfx_enabled, tts_muted
+    global POMODORO_FOCUS_MINUTES, POMODORO_BREAK_MINUTES, USER_EMAIL
+
+    data = load_data()
+    settings = data.get("settings", {})
+    if isinstance(settings, dict):
+        if isinstance(settings.get("voice_index"), int):
+            current_voice_index = settings["voice_index"]
+        if isinstance(settings.get("speech_rate"), int):
+            current_speech_rate = max(
+                MIN_SPEECH_RATE, min(MAX_SPEECH_RATE, settings["speech_rate"])
+            )
+        if isinstance(settings.get("speech_volume"), (int, float)):
+            current_speech_volume = max(
+                0.0, min(1.0, float(settings["speech_volume"]))
+            )
+        if isinstance(settings.get("recognition_language"), str) and settings[
+            "recognition_language"
+        ]:
+            recognition_language = settings["recognition_language"]
+        if isinstance(settings.get("sfx_enabled"), bool):
+            sfx_enabled = settings["sfx_enabled"]
+        if isinstance(settings.get("tts_muted"), bool):
+            tts_muted = settings["tts_muted"]
+        if isinstance(settings.get("pomodoro_focus_minutes"), int):
+            POMODORO_FOCUS_MINUTES = max(1, min(180, settings["pomodoro_focus_minutes"]))
+        if isinstance(settings.get("pomodoro_break_minutes"), int):
+            POMODORO_BREAK_MINUTES = max(1, min(60, settings["pomodoro_break_minutes"]))
+        if isinstance(settings.get("user_email"), str) and settings["user_email"]:
+            USER_EMAIL = settings["user_email"]
+            EMAIL_CONTACTS["myself"] = USER_EMAIL
+
+    app_overrides = data.get("app_paths", {})
+    if isinstance(app_overrides, dict):
+        for key, path_val in app_overrides.items():
+            if isinstance(key, str) and isinstance(path_val, str):
+                APP_PATHS[key] = path_val
+
+    email_overrides = data.get("email_contacts", {})
+    if isinstance(email_overrides, dict):
+        for key, addr in email_overrides.items():
+            if isinstance(key, str) and isinstance(addr, str):
+                EMAIL_CONTACTS[key.lower()] = addr
+
+    wa_overrides = data.get("whatsapp_contacts", {})
+    if isinstance(wa_overrides, dict):
+        for key, num in wa_overrides.items():
+            if isinstance(key, str) and isinstance(num, str):
+                WHATSAPP_CONTACTS[key.lower()] = num
+
+    auto_discover_app_paths()
+
+
+_APP_EXE_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "chrome": ("chrome.exe",),
+    "brave": ("brave.exe",),
+    "edge": ("msedge.exe",),
+    "firefox": ("firefox.exe",),
+    "vscode": ("Code.exe", "code.cmd"),
+    "spotify": ("Spotify.exe", "spotify.exe"),
+    "discord": ("Discord.exe", "Update.exe"),
+    "vlc": ("vlc.exe",),
+    "steam": ("steam.exe",),
+    "obs": ("obs64.exe",),
+    "notion": ("Notion.exe",),
+    "slack": ("slack.exe",),
+    "zoom": ("Zoom.exe",),
+    "teams": ("ms-teams.exe", "Teams.exe"),
+    "postman": ("Postman.exe",),
+}
+
+_APP_URI_PROTOCOLS: dict[str, str] = {
+    "spotify": "spotify:",
+    "discord": "discord:",
+    "steam": "steam:",
+    "teams": "msteams:",
+    "whatsapp": "whatsapp:",
+    "zoom": "zoommtg:",
+    "notion": "notion:",
+    "slack": "slack:",
+}
+
+
+def _find_windows_app_exe(app_key: str) -> str:
+    """Resolve an installed Windows executable via Registry App Paths, PATH, or standard dirs."""
+    candidates = _APP_EXE_CANDIDATES.get(app_key, ())
+    if not candidates:
+        return ""
+
+    # 1. Windows Registry App Paths (fastest & most accurate)
+    try:
+        import winreg
+
+        for exe in candidates:
+            for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for sub in (
+                    rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}",
+                    rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe}",
+                ):
+                    try:
+                        with winreg.OpenKey(root, sub) as k:
+                            val, _ = winreg.QueryValueEx(k, "")
+                            if val:
+                                cleaned = str(val).strip().strip('"')
+                                if os.path.exists(cleaned):
+                                    return cleaned
+                    except OSError:
+                        continue
+    except Exception:
+        pass
+
+    # 2. PATH / WindowsApps shims (catches Store apps like spotify.EXE & code.CMD)
+    for exe in candidates:
+        found = shutil.which(exe) or shutil.which(Path(exe).stem)
+        if found and os.path.exists(found):
+            return found
+
+    # 3. Common per-user & system install roots
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    roaming_app = os.environ.get("APPDATA", "")
+    common_paths: dict[str, list[str]] = {
+        "chrome": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            os.path.join(local_app, r"Google\Chrome\Application\chrome.exe"),
+        ],
+        "brave": [
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            os.path.join(local_app, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ],
+        "edge": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+        "vscode": [
+            os.path.join(local_app, r"Programs\Microsoft VS Code\Code.exe"),
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ],
+        "spotify": [
+            os.path.join(roaming_app, r"Spotify\Spotify.exe"),
+            os.path.join(local_app, r"Microsoft\WindowsApps\Spotify.exe"),
+        ],
+        "discord": [
+            os.path.join(local_app, r"Discord\Update.exe"),
+        ],
+        "notion": [os.path.join(local_app, r"Programs\Notion\Notion.exe")],
+        "postman": [os.path.join(local_app, r"Postman\Postman.exe")],
+        "zoom": [os.path.join(roaming_app, r"Zoom\bin\Zoom.exe")],
+    }
+    for p in common_paths.get(app_key, []):
+        if p and os.path.exists(p):
+            return p
+    return ""
+
+
+def auto_discover_app_paths() -> None:
+    """Replace placeholder or missing APP_PATHS entries with real installed Windows apps."""
+    for key, current in list(APP_PATHS.items()):
+        if key == "movies_folder":
+            if not current or not os.path.exists(current):
+                vids = Path.home() / "Videos"
+                if vids.exists():
+                    APP_PATHS[key] = str(vids)
+            continue
+        if current and not current.startswith(r"C:\Path\To") and os.path.exists(current):
+            continue
+        discovered = _find_windows_app_exe(key)
+        if discovered:
+            APP_PATHS[key] = discovered
+
+    # Point generic "browser" to whichever real browser is installed
+    if not APP_PATHS.get("browser") or not os.path.exists(APP_PATHS["browser"]):
+        for b in ("brave", "chrome", "edge", "firefox"):
+            if APP_PATHS.get(b) and os.path.exists(APP_PATHS[b]):
+                APP_PATHS["browser"] = APP_PATHS[b]
+                break
+
+
+def show_display_card(payload: dict[str, Any]) -> None:
+    """Present a rich structured card inside SCAI's autonomous Display Window."""
+    if _display_hook is not None:
+        try:
+            _display_hook(payload)
+        except Exception:
+            pass
+
+
+def open_url(url: str, title: str = "") -> bool:
+    """Open a URL inside SCAI's autonomous snapped Display Window (or OS shell for protocols)."""
+    if not url:
+        return False
+    if _url_hook is not None and url.startswith(("http://", "https://")):
+        try:
+            if _url_hook(url, title):
+                return True
+        except Exception:
+            pass
+    if os.name == "nt":
+        try:
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", url],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                shell=False,
+            )
+            return True
+        except OSError:
+            pass
+        try:
+            os.startfile(url)
+            return True
+        except OSError:
+            pass
+    try:
+        return bool(webbrowser.open_new_tab(url))
+    except Exception:
+        return False
 
 
 def init_tts_engine() -> None:
     """Initialize and configure the Windows SAPI5 text-to-speech engine."""
     global engine, voices, current_voice_index
 
+    apply_persisted_settings()
     engine = pyttsx3.init("sapi5")
     voices = engine.getProperty("voices") or []
-    current_voice_index = VOICE_INDEX
     if voices and 0 <= current_voice_index < len(voices):
         engine.setProperty("voice", voices[current_voice_index].id)
+    elif voices:
+        current_voice_index = 0
+        engine.setProperty("voice", voices[0].id)
     engine.setProperty("rate", current_speech_rate)
     engine.setProperty("volume", current_speech_volume)
 
@@ -1010,11 +1271,12 @@ def init_tts_engine() -> None:
 
 def play_sfx(name: str) -> None:
     """Play a configured sound effect asynchronously if available."""
-    if PlaySound is None:
+    if not sfx_enabled or PlaySound is None:
         return
     sfx_path = SFX_FILES.get(name)
     if sfx_path and sfx_path.is_file():
         PlaySound(str(sfx_path), SND_ASYNC)
+        _emit("sfx", {"name": name})
 
 
 def speak(text: str) -> None:
@@ -1022,17 +1284,28 @@ def speak(text: str) -> None:
     global last_spoken_response
 
     last_spoken_response = text
+    if tts_muted:
+        return
+    if _tts_hook is not None:
+        _tts_hook(text)
+        return
     if engine is None:
         return
     with tts_lock:
-        engine.say(text)
-        engine.runAndWait()
+        _emit("tts", {"active": True, "text": text})
+        try:
+            engine.say(text)
+            engine.runAndWait()
+        finally:
+            _emit("tts", {"active": False})
 
 
 def respond(message: str, spoken_text: str | None = None) -> None:
     """Print a response to the console and speak it aloud."""
     print(message)
-    speak(spoken_text if spoken_text is not None else message)
+    spoken = spoken_text if spoken_text is not None else message
+    _emit("assistant_message", {"text": message, "spoken": spoken})
+    speak(spoken)
 
 
 def matches_any(query: str, phrases: tuple[str, ...]) -> bool:
@@ -1064,22 +1337,50 @@ def clean_query(query: str, filler_phrases: tuple[str, ...]) -> str:
 
 
 def confirm_action(prompt_text: str) -> bool:
-    """Ask the user for explicit voice confirmation before a sensitive action."""
+    """Ask the user for explicit voice or UI confirmation before a sensitive action."""
+    if _confirm_hook is not None:
+        return _confirm_hook(prompt_text)
     respond(f"{prompt_text} Say yes to confirm.")
     reply = take_command().lower()
     return matches_any(reply, ("yes", "confirm", "sure", "proceed", "do it"))
 
 
 def launch_path(path_key: str, display_name: str) -> None:
-    """Open a configured local executable or folder if it exists."""
+    """Open a configured or auto-discovered Windows app/folder reliably."""
     target_path = APP_PATHS.get(path_key, "")
     if not target_path or not os.path.exists(target_path):
-        respond(
-            f"Unable to open {display_name}. Please configure its path in APP_PATHS."
-        )
+        discovered = _find_windows_app_exe(path_key)
+        if discovered:
+            APP_PATHS[path_key] = discovered
+            target_path = discovered
+
+    if target_path and os.path.exists(target_path):
+        try:
+            if path_key == "discord" and target_path.lower().endswith("update.exe"):
+                subprocess.Popen([target_path, "--processStart", "Discord.exe"])
+            elif target_path.lower().endswith(".cmd"):
+                subprocess.Popen(
+                    ["cmd", "/c", "start", "", target_path],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            elif hasattr(os, "startfile"):
+                os.startfile(target_path)
+            else:
+                subprocess.Popen([target_path])
+            respond(f"Opening {display_name}...")
+            return
+        except OSError:
+            pass
+
+    # Fallback: launch via registered Windows URI protocol (e.g. spotify:, discord:, steam:)
+    proto = _APP_URI_PROTOCOLS.get(path_key)
+    if proto and open_url(proto):
+        respond(f"Opening {display_name}...")
         return
-    os.startfile(target_path)
-    respond(f"Opening {display_name}...")
+
+    respond(
+        f"Unable to locate {display_name} on this PC. Check its path in Control Center."
+    )
 
 
 def run_powershell(command: str, timeout: int = 8) -> str:
@@ -1111,6 +1412,7 @@ def save_data(data: dict[str, Any]) -> None:
     """Persist assistant state to JSON."""
     try:
         DATA_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _emit("tasks_updated", {"tasks": data.get("tasks", [])})
     except OSError:
         respond("Unable to save assistant data to disk.")
 
@@ -1156,24 +1458,69 @@ def format_duration(seconds: int) -> str:
     return " and ".join(parts)
 
 
-def schedule_background_alert(delay_seconds: int, message: str) -> None:
+def schedule_background_alert(
+    delay_seconds: int,
+    message: str,
+    kind: str = "timer",
+    label: str = "",
+) -> str:
     """Schedule a non-blocking spoken notification after delay_seconds."""
+    timer_id = secrets.token_hex(4)
+    now = time.time()
+    entry: dict[str, Any] = {
+        "id": timer_id,
+        "kind": kind,
+        "label": label or message,
+        "message": message,
+        "duration_sec": delay_seconds,
+        "started_at": now,
+        "ends_at": now + delay_seconds,
+        "timer": None,
+    }
 
     def _notify() -> None:
+        with timers_lock:
+            tracked_timers[:] = [t for t in tracked_timers if t["id"] != timer_id]
+        _emit("timers_updated", {})
         play_sfx("wish_me")
+        _emit("alert", {"id": timer_id, "kind": kind, "message": message})
         respond(f"\n[Alert] {message}", message)
 
     timer = threading.Timer(delay_seconds, _notify)
     timer.daemon = True
+    entry["timer"] = timer
+    with timers_lock:
+        active_timers.append(timer)
+        tracked_timers.append(entry)
     timer.start()
-    active_timers.append(timer)
+    _emit("timers_updated", {})
+    return timer_id
+
+
+def cancel_timer(timer_id: str) -> bool:
+    """Cancel a single tracked background timer by ID."""
+    with timers_lock:
+        for idx, entry in enumerate(tracked_timers):
+            if entry["id"] == timer_id:
+                timer_obj = entry.get("timer")
+                if timer_obj is not None:
+                    timer_obj.cancel()
+                    if timer_obj in active_timers:
+                        active_timers.remove(timer_obj)
+                tracked_timers.pop(idx)
+                _emit("timers_updated", {})
+                return True
+    return False
 
 
 def cancel_all_timers() -> None:
     """Cancel any pending background timers on shutdown."""
-    for timer in active_timers:
-        timer.cancel()
-    active_timers.clear()
+    with timers_lock:
+        for timer in active_timers:
+            timer.cancel()
+        active_timers.clear()
+        tracked_timers.clear()
+    _emit("timers_updated", {})
 
 
 # ---------------------------------------------------------------------------
@@ -1191,8 +1538,13 @@ def wish_user() -> None:
     else:
         greeting = "Good evening"
 
+    greeting_text = (
+        f"{greeting}. I am {ASSISTANT_NAME}, your desktop assistant. "
+        "How may I assist you?"
+    )
     print(f"\n{greeting}.")
     print(f"I am {ASSISTANT_NAME}, your desktop assistant. How may I assist you?")
+    _emit("assistant_message", {"text": greeting_text, "spoken": greeting_text})
     speak(
         f"{greeting}. I am {ASSISTANT_SPOKEN_NAME}, your desktop assistant. "
         "How may I assist you?"
@@ -1201,6 +1553,9 @@ def wish_user() -> None:
 
 def take_command(silent: bool = False) -> str:
     """Capture microphone audio and return the recognized speech as text."""
+    if _input_hook is not None:
+        return _input_hook(silent)
+
     recognizer = sr.Recognizer()
 
     with sr.Microphone() as source:
@@ -1220,7 +1575,7 @@ def take_command(silent: bool = False) -> str:
             print("Recognizing...\n")
             speak("Recognizing")
             play_sfx("recognizing")
-        query = recognizer.recognize_google(audio, language=RECOGNITION_LANGUAGE)
+        query = recognizer.recognize_google(audio, language=recognition_language)
         if not silent:
             print(f"User: {query}\n")
         return query
@@ -1545,7 +1900,12 @@ def handle_timer(query: str) -> None:
 
     readable = format_duration(seconds)
     respond(f"Timer set for {readable}.")
-    schedule_background_alert(seconds, f"Your {readable} timer is up.")
+    schedule_background_alert(
+        seconds,
+        f"Your {readable} timer is up.",
+        kind="timer",
+        label=f"{readable} Timer",
+    )
 
 
 def handle_reminder(query: str) -> None:
@@ -1569,7 +1929,12 @@ def handle_reminder(query: str) -> None:
 
     readable = format_duration(delay_seconds)
     respond(f"Reminder set: I will remind you to {reminder_text} in {readable}.")
-    schedule_background_alert(delay_seconds, f"Reminder: {reminder_text}.")
+    schedule_background_alert(
+        delay_seconds,
+        f"Reminder: {reminder_text}.",
+        kind="reminder",
+        label=reminder_text,
+    )
 
 
 def handle_stopwatch(query: str) -> None:
@@ -1578,6 +1943,7 @@ def handle_stopwatch(query: str) -> None:
 
     if matches_any(query, ("start stopwatch", "begin stopwatch")):
         stopwatch_start = time.monotonic()
+        _emit("stopwatch_updated", {"running": True})
         respond("Stopwatch started.")
     elif matches_any(query, ("stop stopwatch", "end stopwatch", "reset stopwatch")):
         if stopwatch_start is None:
@@ -1585,6 +1951,7 @@ def handle_stopwatch(query: str) -> None:
             return
         elapsed = time.monotonic() - stopwatch_start
         stopwatch_start = None
+        _emit("stopwatch_updated", {"running": False, "last_elapsed": elapsed})
         respond(f"Stopwatch stopped at {elapsed:.2f} seconds.")
     else:
         if stopwatch_start is None:
@@ -1616,6 +1983,7 @@ def handle_take_note(query: str) -> None:
     try:
         with NOTES_FILE.open("a", encoding="utf-8") as file:
             file.write(f"[{timestamp}] {note_text}\n")
+        _emit("notes_updated", {})
         respond("Note saved.")
     except OSError:
         respond("Unable to write to the notes file.")
@@ -1633,9 +2001,15 @@ def handle_read_notes() -> None:
         return
 
     lines = content.splitlines()
-    respond(f"You have {len(lines)} saved notes.")
-    for line in lines[-5:]:
-        respond(line)
+    show_display_card(
+        {
+            "kind": "NOTES",
+            "title": f"Saved Notes ({len(lines)})",
+            "subtitle": str(NOTES_FILE.name),
+            "body": "\n".join(lines[-25:]),
+        }
+    )
+    respond(f"Showing your {len(lines)} saved notes.")
 
 
 def handle_clear_notes() -> None:
@@ -1645,6 +2019,7 @@ def handle_clear_notes() -> None:
         return
     if confirm_action("Are you sure you want to clear all saved notes?"):
         NOTES_FILE.write_text("", encoding="utf-8")
+        _emit("notes_updated", {})
         respond("All notes have been cleared.")
     else:
         respond("Action cancelled.")
@@ -1677,9 +2052,14 @@ def handle_list_tasks() -> None:
         respond("Your to-do list is currently empty.")
         return
 
-    respond(f"You have {len(tasks)} pending tasks.")
-    for index, task in enumerate(tasks, start=1):
-        respond(f"Task {index}: {task}")
+    show_display_card(
+        {
+            "kind": "TASKS",
+            "title": f"To-Do List ({len(tasks)})",
+            "cards": [{"label": f"Task #{idx}", "value": task} for idx, task in enumerate(tasks, start=1)],
+        }
+    )
+    respond(f"Showing your {len(tasks)} pending tasks.")
 
 
 def handle_complete_task(query: str) -> None:
@@ -2211,11 +2591,11 @@ def play_movie() -> None:
     )
 
     if matches_any(platform_query, prime_triggers):
+        open_url("https://primevideo.com", "Amazon Prime Video")
         respond("Opening Amazon Prime Video...")
-        webbrowser.open("https://primevideo.com")
     elif matches_any(platform_query, netflix_triggers):
+        open_url("https://netflix.com", "Netflix")
         respond("Opening Netflix...")
-        webbrowser.open("https://netflix.com")
     elif matches_any(platform_query, local_triggers):
         launch_path("movies_folder", "Movies folder")
     else:
@@ -2252,8 +2632,8 @@ def search_online() -> None:
         search_term = clean_query(raw_query, GOOGLE_FILLER_PHRASES)
         if not search_term:
             return
+        open_url(f"https://www.google.com/search?q={quote_plus(search_term)}", f"Google: {search_term}")
         respond(f"Searching Google for {search_term.title()}...")
-        webbrowser.open(f"https://www.google.com/search?q={quote_plus(search_term)}")
 
     elif matches_any(search_site, youtube_triggers):
         respond("What would you like me to search for on YouTube?")
@@ -2261,10 +2641,11 @@ def search_online() -> None:
         search_term = clean_query(raw_query, YOUTUBE_FILLER_PHRASES)
         if not search_term:
             return
-        respond(f"Searching YouTube for {search_term.title()}...")
-        webbrowser.open(
-            f"https://www.youtube.com/results?search_query={quote_plus(search_term)}"
+        open_url(
+            f"https://www.youtube.com/results?search_query={quote_plus(search_term)}",
+            f"YouTube: {search_term}",
         )
+        respond(f"Searching YouTube for {search_term.title()}...")
 
     else:
         respond("Please specify either Google or YouTube.")
@@ -2325,8 +2706,8 @@ def handle_direct_platform_search(query: str) -> bool:
         if match:
             term = match.group(1).strip()
             if term and term not in ("for", "something", "online"):
+                open_url(url_template.format(q=quote_plus(term)), f"{platform_name}: {term}")
                 respond(f"Searching {platform_name} for {term.title()}...")
-                webbrowser.open(url_template.format(q=quote_plus(term)))
                 return True
     return False
 
@@ -2349,10 +2730,17 @@ def handle_dictionary(query: str) -> bool:
         with urllib.request.urlopen(req, timeout=5) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         definition = payload[0]["meanings"][0]["definitions"][0]["definition"]
+        show_display_card(
+            {
+                "kind": "DICTIONARY",
+                "title": word.title(),
+                "body": definition,
+            }
+        )
         respond(f"{word.title()}: {definition}")
     except (urllib.error.URLError, OSError, KeyError, IndexError, json.JSONDecodeError):
-        respond(f"Opening definition for {word} in your browser...")
-        webbrowser.open(f"https://www.google.com/search?q=define+{quote_plus(word)}")
+        open_url(f"https://www.google.com/search?q=define+{quote_plus(word)}", f"Define {word}")
+        respond(f"Showing definition for {word}...")
     return True
 
 
@@ -2365,10 +2753,11 @@ def handle_translate(query: str) -> bool:
     phrase = match.group(1).strip()
     target_lang = match.group(2).lower()
     lang_code = TRANSLATE_LANGUAGES.get(target_lang, "en")
-    respond(f"Opening Google Translate for '{phrase}' in {target_lang.title()}...")
-    webbrowser.open(
-        f"https://translate.google.com/?sl=auto&tl={lang_code}&text={quote_plus(phrase)}"
+    open_url(
+        f"https://translate.google.com/?sl=auto&tl={lang_code}&text={quote_plus(phrase)}",
+        f"Translate to {target_lang.title()}",
     )
+    respond(f"Translating '{phrase}' to {target_lang.title()}...")
     return True
 
 
@@ -2381,10 +2770,11 @@ def handle_directions(query: str) -> None:
     if not destination:
         return
 
-    webbrowser.open(
-        f"https://www.google.com/maps/dir/?api=1&destination={quote_plus(destination)}"
+    open_url(
+        f"https://www.google.com/maps/dir/?api=1&destination={quote_plus(destination)}",
+        f"Directions — {destination.title()}",
     )
-    respond(f"Opening Google Maps directions to {destination.title()}...")
+    respond(f"Showing directions to {destination.title()}...")
 
 
 def search_location(query: str) -> None:
@@ -2395,8 +2785,8 @@ def search_location(query: str) -> None:
         return
 
     try:
-        webbrowser.open(f"https://www.google.com/maps/place/{quote_plus(location)}")
-        respond(f"Opening Google Maps for {location.title()}...")
+        open_url(f"https://www.google.com/maps/place/{quote_plus(location)}", location.title())
+        respond(f"Showing {location.title()} on Maps...")
     except (webbrowser.Error, OSError):
         respond(f"Unable to search for the location {location}.")
 
@@ -2411,13 +2801,17 @@ def search_wikipedia(query: str = "") -> None:
     if not topic:
         return
 
-    respond(f"Searching Wikipedia for {topic.title()}...")
     try:
         summary = wikipedia.summary(topic, sentences=WIKIPEDIA_SENTENCES)
-        respond(
-            f"According to Wikipedia:\n{summary}",
-            f"According to Wikipedia, {summary}",
+        show_display_card(
+            {
+                "kind": "WIKIPEDIA",
+                "title": topic.title(),
+                "subtitle": "Wikipedia Summary",
+                "body": summary,
+            }
         )
+        respond(summary)
     except wikipedia.exceptions.DisambiguationError:
         respond(
             f"Multiple Wikipedia articles match '{topic}'. Please be more specific."
@@ -2496,7 +2890,9 @@ def toggle_voice(query: str = "") -> None:
         current_voice_index = 0 if current_voice_index == 1 else 1
 
     voice_name = "David" if current_voice_index == 0 else "Zira"
-    engine.setProperty("voice", voices[current_voice_index].id)
+    if engine is not None:
+        engine.setProperty("voice", voices[current_voice_index].id)
+    _emit("voice_updated", {"voice_index": current_voice_index, "voice_name": voice_name})
     respond(f"Voice changed to {voice_name}.")
 
 
@@ -2519,6 +2915,7 @@ def adjust_speech_rate(query: str) -> None:
 
     if engine is not None:
         engine.setProperty("rate", current_speech_rate)
+    _emit("voice_updated", {"speech_rate": current_speech_rate})
     respond(f"Speech rate set to {current_speech_rate} words per minute.")
 
 
@@ -2573,11 +2970,23 @@ def handle_daily_briefing() -> None:
     )
     sys_summary = get_system_summary()
 
-    respond(
+    summary_text = (
         f"Daily briefing for {now:%A, %B %d, %Y}. "
         f"The time is {now:%I:%M %p}. "
         f"{task_summary} {sys_summary}"
     )
+    show_display_card(
+        {
+            "kind": "BRIEFING",
+            "title": f"Daily Briefing — {now:%A, %b %d}",
+            "subtitle": f"Local Time: {now:%I:%M %p}",
+            "cards": [
+                {"label": "Pending Tasks", "value": task_summary},
+                {"label": "System Diagnostics", "value": sys_summary},
+            ],
+        }
+    )
+    respond(summary_text)
 
 
 def handle_spotify() -> bool:
@@ -2622,27 +3031,29 @@ def handle_spotify() -> bool:
 def handle_workspace_mode(query: str) -> bool:
     """Launch preset multi-app environments for work, study, or entertainment."""
     if matches_any(query, ("work mode", "coding mode", "developer mode")):
-        respond("Activating developer work mode.")
-        pyautogui.hotkey("win", VSCODE_TASKBAR_KEY)
-        webbrowser.open("https://github.com")
+        launch_path("vscode", "Visual Studio Code")
+        open_url("https://github.com", "GitHub")
+        respond("Activated developer work mode.")
         return True
 
     if matches_any(query, ("study mode", "focus mode")):
+        open_url("https://docs.google.com", "Google Docs")
         respond(
             f"Activating study mode and starting a {POMODORO_FOCUS_MINUTES}-minute "
             "Pomodoro focus session."
         )
-        webbrowser.open("https://docs.google.com")
         schedule_background_alert(
             POMODORO_FOCUS_MINUTES * 60,
             f"Focus session complete. Take a {POMODORO_BREAK_MINUTES}-minute break.",
+            kind="pomodoro",
+            label=f"Study Pomodoro ({POMODORO_FOCUS_MINUTES}m)",
         )
         return True
 
     if matches_any(query, ("entertainment mode", "chill mode", "relax mode")):
-        respond("Activating entertainment mode.")
-        webbrowser.open("https://www.youtube.com")
+        open_url("https://www.youtube.com", "YouTube")
         launch_path("spotify", "Spotify")
+        respond("Activated entertainment mode.")
         return True
 
     if matches_any(query, ("start pomodoro", "pomodoro timer", "pomodoro")):
@@ -2650,6 +3061,8 @@ def handle_workspace_mode(query: str) -> bool:
         schedule_background_alert(
             POMODORO_FOCUS_MINUTES * 60,
             f"Pomodoro session finished. Take a {POMODORO_BREAK_MINUTES}-minute break.",
+            kind="pomodoro",
+            label=f"Pomodoro Focus ({POMODORO_FOCUS_MINUTES}m)",
         )
         return True
 
@@ -2724,9 +3137,15 @@ def handle_sleep(query: str) -> None:
 
 
 def enter_standby_mode() -> None:
-    """Listen silently until a wake phrase is spoken."""
+    """Listen silently until a wake phrase is spoken or UI requests wake-up."""
+    _emit("state", {"state": "standby"})
     respond("Entering standby mode. Say 'wake up' or 'hey SCAI' when you need me.")
     while True:
+        if _standby_stop_event is not None and _standby_stop_event.is_set():
+            _standby_stop_event.clear()
+            play_sfx("system_ready")
+            respond("I am online and ready. How may I assist you?")
+            return
         heard = take_command(silent=True).lower()
         if heard and matches_any(heard, WAKE_UP_PHRASES):
             play_sfx("system_ready")
@@ -2735,29 +3154,28 @@ def enter_standby_mode() -> None:
 
 
 def print_help_guide() -> None:
-    """Print a structured overview of available voice command categories."""
-    guide = """
-SCAI Voice Command Guide:
-  - Briefing & Info    : daily briefing, time, date, time in <city>, weather [in <city>]
-  - Math & Conversion  : calculate <expr>, convert <val> <unit> to <unit>, open calculator
-  - Timers & Tasks     : set a timer, remind me in <time> to <task>, stopwatch, pomodoro
-  - Notes & Clipboard  : take a note, read notes, add/show/complete task, read/clear clipboard
-  - Productivity       : generate password, type <text>, copy/paste/undo/redo/save
-  - System & Hardware  : volume up/down/mute, brightness up/down, screenshot, battery, CPU, RAM, disk
-  - Network & Dev      : what is my IP, check internet, speed test, ping <host>, open localhost <port>
-  - Window & Browser   : minimize/maximize/close window, switch window, new/close/next tab, scroll, zoom
-  - Media & Apps       : play/pause/next/previous track, open <app/folder/website>, close <app>
-  - Search & Knowledge : search Google/YouTube/GitHub/Amazon/Reddit, define <word>, translate, Wikipedia, Maps
-  - Communication      : send email, send WhatsApp message
-  - Modes & Lifecycle  : work/study/entertainment mode, change voice, speak faster/slower, standby, sleep, exit
-"""
-    print(guide)
-    speak(
-        "I have printed the full command guide to your console. "
-        "I can manage timers, reminders, tasks, notes, calculations, unit conversions, "
-        "system diagnostics, window and browser controls, media playback, emails, "
-        "application launching, and web searches."
+    """Present the interactive command guide inside SCAI's Display Window."""
+    guide_cards = [
+        {"label": "Briefing & Time", "commands": ["daily briefing", "what is the time", "time in Tokyo", "weather in London"]},
+        {"label": "Timers & Focus", "commands": ["set a timer for 5 minutes", "start pomodoro", "start stopwatch"]},
+        {"label": "Notes & Tasks", "commands": ["show my tasks", "read my notes", "add task review design"]},
+        {"label": "Math & Utilities", "commands": ["calculate 25 times 14", "convert 100 celsius to fahrenheit", "generate a 20 character password"]},
+        {"label": "System & Hardware", "commands": ["system info", "battery status", "CPU usage", "take a screenshot"]},
+        {"label": "Apps & Websites", "commands": ["open Wikipedia", "open GitHub", "open Netflix", "open Spotify", "open Notepad"]},
+        {"label": "Popup Window Control", "commands": ["snap popup left", "snap popup right", "center popup", "maximize popup", "pin popup", "close popup"]},
+        {"label": "Modes & Fun", "commands": ["work mode", "study mode", "tell me a joke", "flip a coin"]},
+    ]
+    short_summary = "Opened the command guide in your display window."
+    show_display_card(
+        {
+            "kind": "COMMAND GUIDE",
+            "title": "SCAI Command Guide",
+            "subtitle": "Click any command below to run it immediately, or speak it aloud.",
+            "cards": guide_cards,
+        }
     )
+    _emit("assistant_message", {"text": short_summary, "spoken": short_summary})
+    speak(short_summary)
 
 
 # ---------------------------------------------------------------------------
@@ -3004,7 +3422,7 @@ def handle_command(query: str) -> bool:
     elif matches_any(query, ("open localhost", "open local host", "open port")):
         port_match = re.search(r"\b(\d{2,5})\b", query)
         port = port_match.group(1) if port_match else "3000"
-        webbrowser.open(f"http://localhost:{port}")
+        open_url(f"http://localhost:{port}", f"localhost:{port}")
         respond(f"Opening localhost on port {port}...")
 
     elif matches_any(query, ("git status", "check git status")):
@@ -3018,9 +3436,14 @@ def handle_command(query: str) -> bool:
             )
             if output.returncode == 0:
                 summary = output.stdout.strip() or "Working tree is clean."
-                respond(
-                    f"Git status:\n{summary}", "Displayed git status in the console."
+                show_display_card(
+                    {
+                        "kind": "GIT",
+                        "title": "Git Status",
+                        "code": summary,
+                    }
                 )
+                respond("Displayed Git status.")
             else:
                 respond("Not inside a Git repository.")
         except OSError:
@@ -3181,15 +3604,11 @@ def handle_command(query: str) -> bool:
         city_match = re.search(r"weather\s+(?:in|for|at)\s+(.+)$", query)
         if city_match:
             city = city_match.group(1).strip()
-            respond(f"Opening weather report for {city.title()}...")
-            webbrowser.open_new_tab(
-                f"https://www.google.com/search?q=weather+{quote_plus(city)}"
-            )
+            open_url(f"https://www.google.com/search?q=weather+{quote_plus(city)}", f"Weather — {city.title()}")
+            respond(f"Showing weather for {city.title()}...")
         else:
-            respond("Opening current weather reports...")
-            webbrowser.open_new_tab(
-                "https://www.google.com/search?q=weather+reports+now"
-            )
+            open_url("https://www.google.com/search?q=weather+reports+now", "Weather")
+            respond("Showing current weather...")
 
     # 15. Unit conversion, offline math & Calculator app
     elif handle_unit_conversion(query):
@@ -3246,26 +3665,27 @@ def handle_command(query: str) -> bool:
         topic_match = re.search(r"news\s+(?:about|on)\s+(.+)$", query)
         if topic_match:
             topic = topic_match.group(1).strip()
-            respond(f"Opening latest news about {topic.title()}...")
-            webbrowser.open(f"https://news.google.com/search?q={quote_plus(topic)}")
+            open_url(f"https://news.google.com/search?q={quote_plus(topic)}", f"News: {topic.title()}")
+            respond(f"Showing latest news about {topic.title()}...")
         elif "tech" in query:
-            respond("Opening technology news...")
-            webbrowser.open("https://news.ycombinator.com")
+            open_url("https://news.ycombinator.com", "Hacker News")
+            respond("Showing technology news...")
         else:
-            respond("Opening top news headlines...")
-            webbrowser.open("https://news.google.com")
+            open_url("https://news.google.com", "Google News")
+            respond("Showing top news headlines...")
 
     elif matches_any(query, ("stock price", "share price")):
         ticker_match = re.search(r"(?:stock|share)\s+price\s+(?:of\s+)?(.+)$", query)
         target = ticker_match.group(1).strip() if ticker_match else "market"
-        respond(f"Checking stock price for {target.title()}...")
-        webbrowser.open(
-            f"https://www.google.com/search?q={quote_plus(target + ' stock price')}"
+        open_url(
+            f"https://www.google.com/search?q={quote_plus(target + ' stock price')}",
+            f"{target.title()} Stock",
         )
+        respond(f"Checking stock price for {target.title()}...")
 
     elif matches_any(query, ("crypto price", "bitcoin price", "ethereum price")):
-        respond("Opening cryptocurrency prices...")
-        webbrowser.open(f"https://www.google.com/search?q={quote_plus(query)}")
+        open_url(f"https://www.google.com/search?q={quote_plus(query)}", "Crypto Prices")
+        respond("Showing cryptocurrency prices...")
 
     # 17. Voice switching & speech speed
     elif matches_any(query, CHANGE_VOICE_PHRASES):
@@ -3287,17 +3707,19 @@ def handle_command(query: str) -> bool:
     # 18. Built-in Windows tools & Settings
     elif (tool_match := find_longest_match(query, WINDOWS_TOOLS)) is not None:
         tool_name, (_, target, mode) = tool_match
-        respond(f"Opening {tool_name}...")
         try:
             if mode == "exe":
                 subprocess.Popen([target])
             elif hasattr(os, "startfile"):
                 os.startfile(target)
+            else:
+                open_url(target)
+            respond(f"Opening {tool_name}...")
         except OSError:
             respond(f"Unable to open {tool_name}.")
 
     elif matches_any(query, ("open settings", "open setting")):
-        pyautogui.hotkey("win", "i")
+        open_url("ms-settings:")
         respond("Opening System Settings...")
 
     # 19. User folders & file search
@@ -3313,35 +3735,37 @@ def handle_command(query: str) -> bool:
     ):
         handle_file_search(query)
 
-    # 20. Explicit web-app variants (before desktop app shortcuts)
+    # 20. Explicit web-app variants & direct Spotify playback
     elif matches_any(query, ("open whatsapp web",)):
+        open_url("https://web.whatsapp.com")
         respond("Opening WhatsApp Web...")
-        webbrowser.open("https://web.whatsapp.com")
 
     elif matches_any(query, ("open spotify web",)):
+        open_url("https://open.spotify.com")
         respond("Opening Spotify Web...")
-        webbrowser.open("https://open.spotify.com")
 
     elif matches_any(query, ("open notion web",)):
+        open_url("https://www.notion.so")
         respond("Opening Notion Web...")
-        webbrowser.open("https://www.notion.so")
 
-    # 21. Desktop applications (taskbar shortcuts & configured paths)
-    elif matches_any(query, VSCODE_PHRASES):
-        vscode_path = APP_PATHS.get("vscode", "")
-        if vscode_path and os.path.exists(vscode_path):
-            os.startfile(vscode_path)
+    elif "spotify" in query and matches_any(query, ("play", "music", "song", "songs", "listen")):
+        m = re.search(r"play\s+(.+?)\s+on\s+spotify", query)
+        song = m.group(1).strip() if m else ""
+        if song and song not in ("music", "some music", "songs", "a song"):
+            open_url(f"https://open.spotify.com/search/{quote_plus(song)}")
+            respond(f"Searching Spotify for {song}...")
         else:
-            pyautogui.hotkey("win", VSCODE_TASKBAR_KEY)
-        respond("Opening Visual Studio Code...")
+            launch_path("spotify", "Spotify")
+
+    # 21. Desktop applications (auto-discovered paths & protocols)
+    elif matches_any(query, VSCODE_PHRASES):
+        launch_path("vscode", "Visual Studio Code")
 
     elif matches_any(query, ("open whatsapp", "open whats app", "open what's app")):
-        pyautogui.hotkey("win", WHATSAPP_TASKBAR_KEY)
-        respond("Opening WhatsApp...")
+        launch_path("whatsapp", "WhatsApp")
 
     elif matches_any(query, ("open spotify",)):
-        if handle_spotify():
-            return False
+        launch_path("spotify", "Spotify")
 
     elif matches_any(query, ("open discord",)):
         launch_path("discord", "Discord")
@@ -3385,8 +3809,8 @@ def handle_command(query: str) -> bool:
     # 22. Website shortcuts & generic domain launcher (longest trigger wins)
     elif (site_match := find_longest_match(query, WEBSITES)) is not None:
         site_name, (_, url) = site_match
+        open_url(url, site_name)
         respond(f"Opening {site_name}...")
-        webbrowser.open(url)
 
     elif (
         domain_match := re.search(
@@ -3395,14 +3819,14 @@ def handle_command(query: str) -> bool:
         )
     ) is not None:
         domain = domain_match.group(1)
+        open_url(f"https://{domain}", domain)
         respond(f"Opening {domain}...")
-        webbrowser.open(f"https://{domain}")
 
     # 23. YouTube channel shortcuts
     elif (channel_match := find_longest_match(query, YOUTUBE_CHANNELS)) is not None:
         channel_name, (_, url) = channel_match
+        open_url(url, channel_name)
         respond(f"Opening {channel_name}'s YouTube channel...")
-        webbrowser.open(url)
 
     # 23. Direct platform searches, Maps, Wikipedia & interactive search
     elif handle_direct_platform_search(query):
@@ -3498,8 +3922,8 @@ def handle_command(query: str) -> bool:
     return True
 
 
-def main() -> None:
-    """Initialize voice synthesis, play startup audio cues, and run the command loop."""
+def run_cli() -> None:
+    """Run the classic console-only voice command loop."""
     init_tts_engine()
     play_sfx("system_ready")
     pyautogui.sleep(0.5)
@@ -3519,6 +3943,51 @@ def main() -> None:
         play_sfx("exit")
     finally:
         cancel_all_timers()
+
+
+def main() -> None:
+    """Launch SCAI v2 (Desktop Window + Taskbar Tray + Browser Server) or CLI mode."""
+    parser = argparse.ArgumentParser(description="Desktop Assistant SCAI")
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Run in classic console-only voice mode without the UI shell.",
+    )
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Open the SCAI web interface in your default browser on startup.",
+    )
+    parser.add_argument(
+        "--tray-only",
+        action="store_true",
+        help="Start minimized to the Windows taskbar tray.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Local HTTP/SSE server port (default: 8765).",
+    )
+    parser.add_argument(
+        "--lan",
+        action="store_true",
+        help="Enable PIN/QR-protected LAN Mobile Sync over local Wi-Fi.",
+    )
+    args = parser.parse_args()
+
+    if args.cli:
+        run_cli()
+        return
+
+    from scai_app import launch_scai_app
+
+    launch_scai_app(
+        port=args.port,
+        open_browser=args.browser,
+        tray_only=args.tray_only,
+        lan_enabled=args.lan,
+    )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#050507" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>SCAI</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-state="ready">
+  <!-- Subtle Analog Hardware Depth Field -->
+  <div class="space-backdrop" aria-hidden="true">
+    <div class="space-glow" id="space-glow"></div>
+    <div class="space-dots"></div>
+  </div>
+
+  <!-- Phone / LAN 6-Digit PIN Lock Screen -->
+  <div class="pin-overlay hidden" id="pin-gate">
+    <div class="surface pin-sheet">
+      <div class="pin-dot"></div>
+      <h2>Pair with SCAI</h2>
+      <p>Enter the 6-digit PIN from your laptop.</p>
+      <form id="pin-form" autocomplete="off">
+        <input
+          type="text"
+          id="pin-input"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="6"
+          placeholder="000000"
+          class="pin-code mono"
+          required
+        />
+        <button type="submit" class="btn-solid full">Unlock</button>
+      </form>
+      <div class="pin-err hidden" id="pin-error">Invalid PIN</div>
+    </div>
+  </div>
+
+  <!-- ==================== MAIN MINIMAL SPATIAL STAGE ==================== -->
+  <div class="stage" id="stage">
+    <!-- Whisper-Quiet Floating Top Corners (Zero Boxy Header) -->
+    <header class="top-whisper">
+      <div class="corner-left">
+        <span class="wordmark">SCAI</span>
+        <button class="status-whisper" id="btn-history-toggle" title="View conversation history">
+          <span class="live-dot" id="state-dot"></span>
+          <span id="state-text">Ready</span>
+        </button>
+      </div>
+
+      <!-- Dynamic Island Pill: ONLY visible when a timer, stopwatch, or confirmation is active -->
+      <div class="island-stack" id="island-stack">
+        <div class="island hidden" id="island-timer">
+          <span class="island-dot"></span>
+          <span id="island-timer-label">Timer</span>
+          <strong class="mono" id="island-timer-rem">00:00</strong>
+          <button class="island-x" id="island-timer-cancel" title="Cancel timer">&times;</button>
+        </div>
+
+        <div class="island hidden" id="island-sw">
+          <span class="island-dot mint"></span>
+          <strong class="mono" id="island-sw-val">00:00.00</strong>
+          <button class="island-act" id="island-sw-toggle">Pause</button>
+        </div>
+
+        <div class="island filter-island hidden" id="island-filter">
+          <span class="island-dot amber"></span>
+          <span id="island-filter-text">Ignored ambient speech</span>
+        </div>
+      </div>
+
+      <div class="corner-right">
+        <button class="micro-pill" id="btn-voice-mode" title="Switch Voice Mode (Push / Wake / Hands-Free)">
+          <span class="micro-dot" id="voice-mode-dot"></span>
+          <span id="voice-mode-label">Push</span>
+        </button>
+        <button class="micro-icon" id="btn-phone-sheet" title="Phone Pairing & Synced Surfaces">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></svg>
+          <span class="sync-pip hidden" id="lan-pip"></span>
+        </button>
+        <button class="micro-icon desktop-only" id="btn-compact" title="Floating Mini Widget">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 13.5h17"/></svg>
+        </button>
+        <button class="micro-icon desktop-only" id="btn-hide-tray" title="Dock to Taskbar Tray">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 12h12"/></svg>
+        </button>
+        <button class="micro-icon" id="btn-open-deck" title="Open Control Center (Apps, System, Tasks, Voice)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Center: Living 3D WebGL Holographic Sphere -->
+    <main class="center-stage">
+      <div class="orb-arena" id="orb-arena">
+        <button class="orb-hit" id="orb-trigger" aria-label="Activate Voice">
+          <canvas id="gl-orb" width="680" height="680"></canvas>
+          <canvas id="hud-ring" width="680" height="680"></canvas>
+        </button>
+      </div>
+
+      <!-- Single Crisp Conversational Caption -->
+      <div class="caption-block">
+        <p class="live-caption" id="live-caption">How can I help?</p>
+        <div class="sub-caption" id="sub-caption">Tap the sphere, press <kbd>Ctrl Space</kbd>, or type below</div>
+      </div>
+
+      <!-- Inline Confirmation Island (appears smoothly right under sphere when needed) -->
+      <div class="confirm-island surface hidden" id="confirm-island">
+        <span id="confirm-prompt">Confirm action?</span>
+        <div class="confirm-btns">
+          <button class="btn-ghost-sm" id="confirm-cancel">Cancel</button>
+          <button class="btn-danger-sm" id="confirm-accept">Confirm</button>
+        </div>
+      </div>
+
+      <!-- Subtle Live Audio Gate Hairline (only visible in Hands-Free / Listening) -->
+      <div class="gate-hairline hidden" id="gate-hairline" title="Live Mic Energy vs Ambient Noise Gate">
+        <div class="gate-fill" id="gate-fill"></div>
+        <div class="gate-mark" id="gate-mark"></div>
+      </div>
+    </main>
+
+    <!-- Bottom: Sculpted Spotlight Command Bar + 4 Minimal Starter Chips -->
+    <footer class="bottom-dock">
+      <div class="command-shell">
+        <div class="followup-pill hidden" id="followup-banner">
+          <span class="live-dot rose"></span>
+          <span id="followup-prompt">Reply to SCAI</span>
+        </div>
+
+        <form class="command-bar surface" id="command-form" autocomplete="off">
+          <button type="button" class="bar-btn" id="btn-mic-bar" title="Voice Input (Ctrl+Space)">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 10.5v1.5a6.5 6.5 0 0013 0v-1.5M12 18.5V21"/></svg>
+          </button>
+          <input
+            type="text"
+            id="command-input"
+            placeholder="Ask SCAI anything..."
+          />
+          <button type="button" class="bar-kbd" id="btn-palette" title="Command Palette (Ctrl+K)">Ctrl K</button>
+          <button type="submit" class="bar-send" aria-label="Send">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </form>
+
+        <div class="suggest-pop surface hidden" id="autocomplete-list"></div>
+      </div>
+
+      <div class="whisper-chips" id="whisper-chips">
+        <button class="w-chip" data-cmd="daily briefing">Daily briefing</button>
+        <button class="w-chip" data-quick-timer="300" data-quick-kind="timer">5m timer</button>
+        <button class="w-chip" data-cmd="system info">PC health</button>
+        <button class="w-chip" id="chip-open-apps">Apps &amp; tools</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ==================== SLIDE-OVER 1: CONVERSATION HISTORY ==================== -->
+  <div class="drawer-scrim hidden" id="history-scrim">
+    <aside class="drawer surface drawer-left" id="history-drawer">
+      <div class="drawer-head">
+        <h3>Activity</h3>
+        <div class="drawer-tools">
+          <button class="btn-ghost-sm" id="btn-repeat-last">Replay</button>
+          <button class="btn-ghost-sm" id="btn-clear-stream">Clear</button>
+          <button class="micro-icon" data-close-drawers>&times;</button>
+        </div>
+      </div>
+      <div class="history-feed" id="stream-list"></div>
+    </aside>
+  </div>
+
+  <!-- ==================== SLIDE-OVER 2: CONTROL CENTER DECK ==================== -->
+  <div class="drawer-scrim hidden" id="deck-scrim">
+    <aside class="drawer surface drawer-right" id="deck-drawer">
+      <div class="drawer-head">
+        <h3>Control Center</h3>
+        <div class="drawer-tools">
+          <button class="micro-icon" id="btn-tts-mute" title="Mute Voice">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/></svg>
+          </button>
+          <button class="micro-icon desktop-only" id="btn-ontop" title="Always on Top">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6z"/></svg>
+          </button>
+          <button class="micro-icon desktop-only" id="btn-open-browser" title="Open in Browser">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18"/></svg>
+          </button>
+          <button class="micro-icon browser-only" id="btn-focus-desktop" title="Show Desktop Window">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 17v3.5"/></svg>
+          </button>
+          <button class="micro-icon" data-close-drawers>&times;</button>
+        </div>
+      </div>
+
+      <!-- Tactile 4-Tab Pill Bar -->
+      <div class="deck-tabs" id="deck-tabs">
+        <button class="d-tab active" data-dtab="system">System</button>
+        <button class="d-tab" data-dtab="focus">Focus</button>
+        <button class="d-tab" data-dtab="launch">Apps</button>
+        <button class="d-tab" data-dtab="voice">Voice</button>
+      </div>
+
+      <div class="drawer-scroll">
+        <!-- TAB A: SYSTEM & HARDWARE -->
+        <div class="d-pane active" id="dtab-system">
+          <!-- 3 Tactile Radial Telemetry Dials -->
+          <div class="dial-row">
+            <div class="dial-tile">
+              <svg class="dial-svg" viewBox="0 0 72 72">
+                <circle class="dial-bg" cx="36" cy="36" r="29" />
+                <circle class="dial-arc ice" id="arc-cpu" cx="36" cy="36" r="29" stroke-dasharray="182.2" stroke-dashoffset="182.2" />
+              </svg>
+              <div class="dial-val mono" id="sys-cpu-val">--%</div>
+              <div class="dial-lbl">CPU</div>
+            </div>
+            <div class="dial-tile">
+              <svg class="dial-svg" viewBox="0 0 72 72">
+                <circle class="dial-bg" cx="36" cy="36" r="29" />
+                <circle class="dial-arc indigo" id="arc-ram" cx="36" cy="36" r="29" stroke-dasharray="182.2" stroke-dashoffset="182.2" />
+              </svg>
+              <div class="dial-val mono" id="sys-ram-val">--%</div>
+              <div class="dial-lbl" id="sys-ram-detail">RAM</div>
+            </div>
+            <div class="dial-tile">
+              <svg class="dial-svg" viewBox="0 0 72 72">
+                <circle class="dial-bg" cx="36" cy="36" r="29" />
+                <circle class="dial-arc mint" id="arc-bat" cx="36" cy="36" r="29" stroke-dasharray="182.2" stroke-dashoffset="182.2" />
+              </svg>
+              <div class="dial-val mono" id="sys-bat-val">--%</div>
+              <div class="dial-lbl" id="sys-bat-detail">Power</div>
+            </div>
+          </div>
+
+          <div class="meta-strip mono">
+            <span id="sys-disk-detail">Disk --</span>
+            <span id="net-local-ip">--</span>
+          </div>
+
+          <!-- Tactile Hardware Controls -->
+          <div class="deck-block">
+            <div class="block-label">MEDIA &amp; AUDIO</div>
+            <div class="btn-grid-3">
+              <button class="tactile-btn" data-cmd="previous track">Prev</button>
+              <button class="tactile-btn accent" data-cmd="play pause">Play / Pause</button>
+              <button class="tactile-btn" data-cmd="next track">Next</button>
+              <button class="tactile-btn" data-cmd="volume down">Vol −</button>
+              <button class="tactile-btn" data-cmd="mute volume">Mute</button>
+              <button class="tactile-btn" data-cmd="volume up">Vol +</button>
+              <button class="tactile-btn" data-cmd="decrease brightness">Bright −</button>
+              <button class="tactile-btn" data-cmd="take a screenshot">Screenshot</button>
+              <button class="tactile-btn" data-cmd="increase brightness">Bright +</button>
+            </div>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-label">WORKSPACE &amp; WINDOWS</div>
+            <div class="btn-grid-3">
+              <button class="tactile-btn" data-cmd="work mode">Work Mode</button>
+              <button class="tactile-btn" data-cmd="study mode">Study Mode</button>
+              <button class="tactile-btn" data-cmd="entertainment mode">Chill Mode</button>
+              <button class="tactile-btn" data-cmd="snap window left">Snap Left</button>
+              <button class="tactile-btn" data-cmd="maximize window">Maximize</button>
+              <button class="tactile-btn" data-cmd="snap window right">Snap Right</button>
+            </div>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-label">POWER &amp; SYSTEM</div>
+            <div class="btn-grid-3">
+              <button class="tactile-btn" data-cmd="lock screen">Lock PC</button>
+              <button class="tactile-btn" data-cmd="put computer to sleep">Sleep</button>
+              <button class="tactile-btn" data-cmd="empty recycle bin">Empty Bin</button>
+              <button class="tactile-btn danger" data-cmd="restart computer">Restart</button>
+              <button class="tactile-btn danger" data-cmd="shut down computer">Shutdown</button>
+              <button class="tactile-btn" id="btn-quit-scai">Quit SCAI</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB B: FOCUS (TIMERS, TASKS, NOTES, UTILITIES) -->
+        <div class="d-pane" id="dtab-focus">
+          <div class="deck-block">
+            <div class="block-label">TIMERS &amp; STOPWATCH</div>
+            <div class="btn-grid-4">
+              <button class="tactile-btn" data-quick-timer="60" data-quick-kind="timer">1m</button>
+              <button class="tactile-btn" data-quick-timer="300" data-quick-kind="timer">5m</button>
+              <button class="tactile-btn" data-quick-timer="900" data-quick-kind="timer">15m</button>
+              <button class="tactile-btn accent" data-quick-timer="1500" data-quick-kind="pomodoro">25m</button>
+            </div>
+            <form class="compact-row mt-8" id="custom-timer-form">
+              <input type="number" id="timer-mins" min="1" max="1440" value="10" style="width:62px" />
+              <select id="timer-unit" style="width:76px">
+                <option value="60">min</option>
+                <option value="1">sec</option>
+                <option value="3600">hr</option>
+              </select>
+              <input type="text" id="timer-label" placeholder="Reminder label..." />
+              <button type="submit" class="btn-solid">Set</button>
+            </form>
+            <div class="timers-stack mt-8" id="timers-list"></div>
+
+            <div class="sw-row mt-10">
+              <span class="mono sw-num" id="sw-display">00:00.00</span>
+              <div class="drawer-tools">
+                <button class="btn-ghost-sm" id="sw-start">Start</button>
+                <button class="btn-ghost-sm" id="sw-lap">Lap</button>
+                <button class="btn-ghost-sm" id="sw-stop">Pause</button>
+                <button class="btn-ghost-sm" id="sw-reset">Reset</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-head-row">
+              <span class="block-label">TASKS (<span id="tasks-count-pill">0</span>)</span>
+              <button class="link-btn" id="btn-clear-tasks">Clear</button>
+            </div>
+            <form class="compact-row" id="task-form">
+              <input type="text" id="task-input" placeholder="New task..." />
+              <button type="submit" class="btn-solid">Add</button>
+            </form>
+            <ul class="mini-list" id="tasks-list"></ul>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-head-row">
+              <span class="block-label">NOTES (<span id="notes-count-pill">0</span>)</span>
+              <button class="link-btn" id="btn-clear-notes">Clear</button>
+            </div>
+            <form class="compact-row" id="note-form">
+              <input type="text" id="note-input" placeholder="Save a note..." />
+              <button type="submit" class="btn-solid">Save</button>
+            </form>
+            <ul class="mini-list" id="notes-list"></ul>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-label">QUICK UTILITIES</div>
+            <form class="compact-row" id="math-form">
+              <input type="text" id="math-input" placeholder="Math: 25 * 14, sqrt of 256..." />
+              <button type="submit" class="btn-solid">=</button>
+            </form>
+            <div class="mono tiny-out hidden" id="math-result"></div>
+
+            <div class="compact-row mt-8">
+              <button class="tactile-btn full" id="btn-gen-pwd">Generate 20-Char Password</button>
+              <button class="tactile-btn" id="cb-read">Read Clip</button>
+            </div>
+            <div class="mono tiny-out selectable hidden" id="pwd-result"></div>
+          </div>
+        </div>
+
+        <!-- TAB C: APPS, SEARCH & LAUNCHER -->
+        <div class="d-pane" id="dtab-launch">
+          <form class="compact-row" id="platform-search-form">
+            <select id="search-platform" style="width:108px">
+              <option value="google">Google</option>
+              <option value="youtube">YouTube</option>
+              <option value="github">GitHub</option>
+              <option value="wikipedia">Wiki</option>
+              <option value="maps">Maps</option>
+              <option value="define">Define</option>
+            </select>
+            <input type="text" id="platform-search-input" placeholder="Search web or knowledge..." />
+            <button type="submit" class="btn-solid">Go</button>
+          </form>
+
+          <input type="text" id="launchpad-filter" class="mt-10 full" placeholder="Filter apps, Windows tools &amp; sites..." />
+
+          <div class="deck-block mt-12">
+            <div class="block-label">WINDOWS TOOLS &amp; FOLDERS</div>
+            <div class="launch-chips" id="grid-windows-tools"></div>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-label">WEBSITES</div>
+            <div class="launch-chips" id="grid-websites"></div>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-label">DESKTOP APPS</div>
+            <div class="launch-chips" id="grid-desktop-apps"></div>
+          </div>
+        </div>
+
+        <!-- TAB D: VOICE GATE & SETTINGS -->
+        <div class="d-pane" id="dtab-voice">
+          <div class="deck-block">
+            <div class="block-head-row">
+              <span class="block-label">AMBIENT NOISE &amp; INTENT GATE</span>
+              <button class="link-btn" id="btn-calibrate-noise">Recalibrate</button>
+            </div>
+            <div class="vad-card">
+              <div class="vad-row mono">
+                <span id="studio-vad-stats">Silence • Floor --</span>
+              </div>
+              <div class="vad-track">
+                <div class="vad-fill" id="studio-vad-fill"></div>
+                <div class="vad-pin" id="studio-vad-pin"></div>
+              </div>
+            </div>
+
+            <label class="field-lbl mt-10">
+              <span>Chatter Filter Guard</span>
+              <select id="set-voice-guard">
+                <option value="smart">Smart Intent (Ignores casual room talk)</option>
+                <option value="wake_only">Strict Wake-Word ("Hey SCAI" only)</option>
+                <option value="open">Open Mic (No filtering)</option>
+              </select>
+            </label>
+
+            <label class="field-lbl mt-8">
+              <span>Noise Gate Multiplier: <strong class="mono" id="set-vad-sens-val">2.4×</strong></span>
+              <input type="range" id="set-vad-sens" min="1.5" max="4.2" step="0.1" value="2.4" />
+            </label>
+
+            <label class="field-lbl mt-8">
+              <span>Minimum Speech RMS: <strong class="mono" id="set-vad-min-val">340</strong></span>
+              <input type="range" id="set-vad-min" min="180" max="1200" step="20" value="340" />
+            </label>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-head-row">
+              <span class="block-label">VOICE SYNTHESIS</span>
+              <button class="link-btn" id="btn-test-voice">Test Voice</button>
+            </div>
+            <label class="field-lbl">
+              <span>Voice</span>
+              <select id="set-voice"></select>
+            </label>
+            <label class="field-lbl mt-8">
+              <span>Speed: <strong class="mono" id="set-rate-val">135 WPM</strong></span>
+              <input type="range" id="set-rate" min="80" max="240" step="5" value="135" />
+            </label>
+            <div class="toggle-row mt-10">
+              <label class="check-lbl"><input type="checkbox" id="set-sfx" /><span>SFX</span></label>
+              <label class="check-lbl"><input type="checkbox" id="set-mute" /><span>Mute TTS</span></label>
+              <label class="check-lbl"><input type="checkbox" id="set-greet" /><span>Auto-Greet</span></label>
+            </div>
+            <button class="btn-solid full mt-10" id="btn-save-voice">Save Voice Settings</button>
+          </div>
+
+          <div class="deck-block">
+            <div class="block-label">IGNORED AMBIENT CHATTER LOG</div>
+            <div class="filtered-feed" id="filtered-history-list">
+              <div class="empty-note">None yet — silence &amp; bystander talk appear here.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== SLIDE-OVER 3: PHONE & LAN PAIRING SHEET ==================== -->
+  <div class="drawer-scrim hidden" id="phone-scrim">
+    <aside class="drawer surface drawer-right narrow-drawer" id="phone-drawer">
+      <div class="drawer-head">
+        <h3>Phone &amp; Surfaces</h3>
+        <button class="micro-icon" data-close-drawers>&times;</button>
+      </div>
+      <div class="drawer-scroll">
+        <div class="lan-toggle-row">
+          <div>
+            <strong>Wi-Fi Phone Sync</strong>
+            <div class="sub-note" id="lan-toggle-label">Localhost only</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="lan-toggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="qr-box mt-14">
+          <img id="lan-qr-img" src="/api/lan/qr.svg" alt="Pair QR" />
+          <div class="qr-veil" id="qr-locked-mask">Turn on Wi-Fi Sync to pair</div>
+        </div>
+
+        <div class="pin-block mt-14">
+          <span class="block-label">SESSION PIN</span>
+          <div class="pin-big mono" id="lan-pin-display">------</div>
+          <button class="link-btn" id="btn-regen-pin">Regenerate PIN</button>
+        </div>
+
+        <div class="meta-strip mono mt-12">
+          <span id="lan-url-display">--</span>
+          <button class="link-btn" id="btn-copy-lan-url">Copy URL</button>
+        </div>
+
+        <div class="surfaces-4 mt-14">
+          <div class="surf-pill"><span>Tray</span><strong id="rt-tray-cnt">On</strong></div>
+          <div class="surf-pill"><span>App</span><strong id="rt-desktop-cnt">0</strong></div>
+          <div class="surf-pill"><span>Web</span><strong id="rt-browser-cnt">0</strong></div>
+          <div class="surf-pill"><span>Phone</span><strong id="rt-mobile-cnt">0</strong></div>
+        </div>
+
+        <div class="deck-block mt-14">
+          <div class="block-head-row">
+            <span class="block-label">WINDOWS FIREWALL RULE</span>
+            <button class="link-btn" id="btn-copy-fw">Copy</button>
+          </div>
+          <code class="fw-code mono" id="lan-fw-cmd">netsh...</code>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== RAYCAST-STYLE CTRL+K COMMAND PALETTE ==================== -->
+  <div class="drawer-scrim hidden" id="palette-modal">
+    <div class="palette surface">
+      <div class="palette-top">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input type="text" id="palette-input" placeholder="Run a command, launch an app, or type math (e.g. 25 * 14)..." autocomplete="off" />
+        <kbd>ESC</kbd>
+      </div>
+      <div class="palette-math hidden" id="palette-math"></div>
+      <div class="palette-items" id="palette-results"></div>
+    </div>
+  </div>
+
+  <div class="toast-zone" id="toast-stack"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SCAI Display</title>
+  <style>
+    :root {
+      --bg: #07080c;
+      --card: rgba(22, 24, 32, 0.85);
+      --rim: rgba(255, 255, 255, 0.09);
+      --text: #f5f5f7;
+      --dim: #9898a4;
+      --ice: #a5d8ff;
+      --mint: #34d399;
+      --amber: #fbbf24;
+      --font: "Segoe UI Variable Display", -apple-system, system-ui, sans-serif;
+      --mono: "Cascadia Code", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: radial-gradient(circle at 20% 0%, rgba(96, 165, 250, 0.1), transparent 55%), var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; padding: 16px 20px; gap: 14px; }
+    .bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--rim);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
+    }
+    .bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .badge {
+      font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em;
+      padding: 3px 8px; border-radius: 99px;
+      background: rgba(165, 216, 255, 0.12); color: var(--ice);
+      text-transform: uppercase;
+    }
+    .title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    button {
+      border: 1px solid var(--rim); background: rgba(255,255,255,0.05);
+      color: var(--dim); border-radius: 8px; padding: 5px 9px;
+      font-family: inherit; font-size: 11.5px; cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { color: var(--text); background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.22); }
+    button.danger:hover { color: #fecdd3; border-color: rgba(251,113,133,0.45); background: rgba(251,113,133,0.14); }
+    .content {
+      flex: 1; overflow-y: auto; padding: 22px 24px; border-radius: 18px;
+      background: var(--card); border: 1px solid var(--rim);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.1), 0 24px 60px rgba(0,0,0,0.6);
+    }
+    .subtitle { color: var(--dim); font-size: 13px; margin: 0 0 16px; }
+    .body-text { font-size: 15px; line-height: 1.65; white-space: pre-wrap; color: var(--text); margin: 0; }
+    .code-view {
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.65;
+      white-space: pre-wrap; padding: 14px 16px; border-radius: 12px;
+      background: rgba(0,0,0,0.42); border: 1px solid var(--rim);
+      color: #dbeafe; margin: 0;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+    .item-card {
+      padding: 12px 14px; border-radius: 12px;
+      background: rgba(255,255,255,0.035); border: 1px solid var(--rim);
+    }
+    .item-k { font-family: var(--mono); font-size: 10.5px; color: var(--ice); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 5px; }
+    .item-v { font-size: 13.5px; color: var(--text); line-height: 1.45; }
+    .cmd-chip {
+      display: inline-block; margin: 3px 4px 3px 0; padding: 4px 9px;
+      border-radius: 8px; background: rgba(255,255,255,0.05); border: 1px solid var(--rim);
+      font-family: var(--mono); font-size: 11.5px; color: var(--text); cursor: pointer;
+    }
+    .cmd-chip:hover { border-color: rgba(165,216,255,0.45); background: rgba(165,216,255,0.12); }
+    .foot { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--dim); padding: 0 4px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="bar">
+      <div class="bar-left">
+        <span class="badge" id="d-kind">SCAI VIEW</span>
+        <span class="title" id="d-title">Display Viewport</span>
+      </div>
+      <div class="controls">
+        <button onclick="winAct('snap_left')" title="Snap Left">Left</button>
+        <button onclick="winAct('center')" title="Center Popup">Float</button>
+        <button onclick="winAct('snap_right')" title="Snap Right">Right</button>
+        <button onclick="winAct('maximize')" title="Maximize">Full</button>
+        <button onclick="winAct('pin')" title="Toggle Always on Top">Pin</button>
+        <button class="danger" onclick="winAct('close')" title="Close Display">Close</button>
+      </div>
+    </div>
+
+    <div class="content" id="d-content">
+      <p class="subtitle">Waiting for SCAI content...</p>
+    </div>
+
+    <div class="foot">
+      <span id="d-time"></span>
+      <span>Say "snap popup left / right / center / close popup" anytime</span>
+    </div>
+  </div>
+
+  <script>
+    const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+
+    async function winAct(action) {
+      await fetch("/api/display", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+    }
+
+    async function runCmd(cmd) {
+      await fetch("/api/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: cmd, source: "desktop" }),
+      });
+    }
+
+    function renderPayload(p) {
+      if (!p) return;
+      document.getElementById("d-kind").textContent = p.kind || "DISPLAY";
+      document.getElementById("d-title").textContent = p.title || "SCAI Display";
+      document.getElementById("d-time").textContent = p.time_str ? `Updated ${p.time_str}` : "";
+      const box = document.getElementById("d-content");
+
+      if (p.cards && p.cards.length) {
+        let html = p.subtitle ? `<p class="subtitle">${esc(p.subtitle)}</p>` : "";
+        html += `<div class="grid">`;
+        p.cards.forEach((c) => {
+          html += `<div class="item-card"><div class="item-k">${esc(c.label)}</div>`;
+          if (c.commands && c.commands.length) {
+            html += `<div>` + c.commands.map((cmd) => `<span class="cmd-chip" onclick="runCmd('${esc(cmd).replace(/'/g,"\\'")}')">${esc(cmd)}</span>`).join("") + `</div>`;
+          } else {
+            html += `<div class="item-v">${esc(c.value)}</div>`;
+          }
+          html += `</div>`;
+        });
+        html += `</div>`;
+        box.innerHTML = html;
+      } else if (p.code) {
+        box.innerHTML = (p.subtitle ? `<p class="subtitle">${esc(p.subtitle)}</p>` : "") + `<pre class="code-view">${esc(p.code)}</pre>`;
+      } else {
+        box.innerHTML = (p.subtitle ? `<p class="subtitle">${esc(p.subtitle)}</p>` : "") + `<p class="body-text">${esc(p.body || "")}</p>`;
+      }
+    }
+
+    async function loadInitial() {
+      const r = await fetch("/api/display/state");
+      const d = await r.json();
+      if (d.payload) renderPayload(d.payload);
+    }
+
+    const es = new EventSource("/api/events?surface=desktop");
+    es.addEventListener("display_content", (e) => renderPayload(JSON.parse(e.data)));
+    loadInitial();
+  </script>
+</body>
+</html>

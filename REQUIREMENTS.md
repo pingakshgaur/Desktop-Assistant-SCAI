@@ -9,7 +9,7 @@
 
 ## Third-Party Dependencies
 
-All assistant capabilities rely solely on the following five third-party packages and Python's standard library:
+All assistant and multi-surface UI capabilities rely on the following lightweight packages and Python's standard library (zero Electron / Node / Chromium build overhead — the standalone desktop window uses Windows' built-in Edge WebView2 runtime):
 
 | Package | Version | Purpose |
 | --- | --- | --- |
@@ -18,22 +18,26 @@ All assistant capabilities rely solely on the following five third-party package
 | `PyAudio` | `0.2.14` | Audio stream interface required by `SpeechRecognition` |
 | `PyAutoGUI` | `0.9.54` | Mouse, keyboard, and screenshot automation |
 | `wikipedia` | `1.4.0` | Wikipedia article summary retrieval |
+| `pystray` | `0.19.5` | Native Windows Taskbar / System Tray icon and dynamic menu |
+| `pywebview` | `6.2.1` | Lightweight standalone desktop window via built-in Edge WebView2 |
+| `Pillow` | `12.0.0` | Programmatic anti-aliased tray & taskbar icon rendering |
+| `segno` | `1.6.6` | Pure-Python SVG QR code generation for instant phone pairing |
 
 ### Installation
 
 Install pinned versions with `pip`:
 
 ```bash
-pip install pyttsx3==2.90 SpeechRecognition==3.10.0 PyAudio==0.2.14 PyAutoGUI==0.9.54 wikipedia==1.4.0
+pip install pyttsx3==2.90 SpeechRecognition==3.10.0 PyAudio==0.2.14 PyAutoGUI==0.9.54 wikipedia==1.4.0 pystray==0.19.5 pywebview==6.2.1 Pillow segno pywin32 setuptools
 ```
 
 Or install the latest compatible versions:
 
 ```bash
-pip install pyttsx3 SpeechRecognition PyAudio PyAutoGUI wikipedia
+pip install pyttsx3 SpeechRecognition PyAudio PyAutoGUI wikipedia pystray pywebview Pillow segno pywin32 setuptools
 ```
 
-> **Note**: On Windows, `pyttsx3` depends on `pywin32` for SAPI5 integration. If it is not installed automatically, run `pip install pywin32`.
+> **Note**: On Python 3.12+, `setuptools` provides `distutils` compatibility required by `SpeechRecognition==3.10.0`. On Windows 10/11, the Microsoft Edge WebView2 runtime is pre-installed and used natively by `pywebview`.
 
 ## Python Standard Library Modules Used
 

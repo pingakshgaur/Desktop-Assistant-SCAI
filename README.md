@@ -1,6 +1,10 @@
-# Desktop Assistant SCAI
+# Desktop Assistant SCAI (v2.0)
 
-Desktop Assistant SCAI is a native Windows voice-controlled desktop assistant built with Python. It combines speech recognition, SAPI5 text-to-speech, Windows APIs, PowerShell diagnostics, browser automation, and GUI shortcuts to handle everyday desktop, productivity, media, and developer workflows by voice.
+Desktop Assistant SCAI is a native Windows voice-and-UI desktop assistant built with Python. Version 2 introduces a **three-surface, real-time interlinked control deck** running from a single lightweight local process:
+
+1. **Windows Taskbar & System Tray**: Live state-colored tray icon (`Ready`, `Listening`, `Processing`, `Speaking`, `Standby`) with dynamic voice mode, quick actions, Mini-HUD toggle, and close-to-tray persistence.
+2. **Standalone Native Desktop App Window**: Dedicated Windows application window powered by `pywebview` (built-in Edge WebView2) with custom Taskbar icon, Always-on-Top pinning, and **Compact Mini-HUD** mode.
+3. **Interlinked Local Browser Interface (`http://127.0.0.1:8765`)**: Zero-dependency localhost HTTP + Server-Sent Events (SSE) hub keeping Desktop Window, Browser tabs, and Taskbar Tray synchronized in milliseconds.
 
 ## Features
 
@@ -17,7 +21,14 @@ Desktop Assistant SCAI is a native Windows voice-controlled desktop assistant bu
 
 ```text
 Desktop-Assistant-SCAI/
-├── da-SCAI.py        # Main assistant script, handlers, and command dispatcher
+├── da-SCAI.py        # Core assistant engine, handlers, and command dispatcher
+├── scai_runtime.py   # Unified runtime hub: COM-safe TTS, SSE bus, voice modes, Win32 telemetry
+├── scai_server.py    # Zero-dependency localhost HTTP + SSE real-time sync server
+├── scai_app.py       # Multi-surface shell: Taskbar Tray + Standalone Desktop Window + Browser
+├── ui/               # Self-contained offline multi-workspace control deck
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
 ├── SFX/              # WAV sound effects for assistant state cues
 │   ├── exit.wav
 │   ├── listening.wav
@@ -58,13 +69,23 @@ Edit the configuration constants at the top of `da-SCAI.py` to match your enviro
 
 ## Usage
 
-Run the assistant from the repository root:
+Launch the full **SCAI v2.0** experience (Taskbar Tray + Standalone Desktop Window + Local Browser Server):
 
 ```bash
 python da-SCAI.py
 ```
 
-Say **"help me"** or **"list commands"** at any time to print the command guide in the console.
+Additional launch options:
+
+```bash
+python da-SCAI.py --browser     # Also open the synced browser interface immediately
+python da-SCAI.py --lan         # Enable PIN & QR-protected Wi-Fi phone companion sync
+python da-SCAI.py --tray-only   # Start minimized to the Windows taskbar tray
+python da-SCAI.py --port 8765   # Use a custom localhost port
+python da-SCAI.py --cli         # Run classic console-only voice mode
+```
+
+Press **`Ctrl+K`** anywhere in the UI for the Quick Command Palette, **`Ctrl+Space`** to trigger voice capture, or say **"help me"** at any time.
 
 ### Voice Command Reference
 
